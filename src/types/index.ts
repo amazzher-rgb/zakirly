@@ -71,6 +71,8 @@ export interface Student {
   enrolledTeachers?: { teacherId: string; teacherNameAr: string; subject: string }[];
   assignedTeacherId?: string;
   assignedTeacherNameAr?: string;
+  country?: string;
+  timezoneOffset?: number;
   notes?: string;
   createdAt: string;
 }
@@ -160,8 +162,12 @@ export interface ScheduledSession {
   dayNameAr?: string; // 'السبت' | 'الأحد' | 'الإثنين' | 'الثلاثاء' | 'الأربعاء' | 'الخميس' | 'الجمعة'
   dayNum?: number; // 0..6
   date: string; // Day name or date string for compatibility
-  startTime: string; // HH:mm
-  endTime: string; // HH:mm
+  startTime: string; // HH:mm (Egypt time)
+  endTime: string; // HH:mm (Egypt time)
+  egyptTime?: string; // HH:mm explicit Egypt time
+  studentCountry?: string; // Country code e.g. 'SA', 'AE', 'EG'
+  studentTime?: string; // HH:mm Student local time (auto or manually edited)
+  studentTimeManual?: boolean; // True if user manually edited studentTime
   durationMinutes: number;
   status: SessionStatus;
   meetingUrl?: string;
@@ -169,6 +175,10 @@ export interface ScheduledSession {
   notes?: string;
   completedAt?: string;
   lastCompletedDate?: string;
+  lastConfirmationDate?: string; // YYYY-MM-DD when user confirmed/handled alert
+  confirmationStatus?: 'confirmed' | 'not_completed' | 'rescheduled';
+  rescheduledToDate?: string;
+  rescheduledToTime?: string;
   teacherPaid: boolean;
 }
 
@@ -182,9 +192,13 @@ export interface AttendanceRecord {
   studentNameAr: string;
   teacherId: string;
   teacherNameAr?: string;
+  subjectNameAr?: string;
   date: string;
   status: AttendanceStatus;
   minutesLate?: number;
+  teacherSessionWeight?: number; // 1 for present/late, 0.5 for absent_unexcused, 0 for absent_excused
+  studentDeducted?: boolean; // true for present/late/absent_unexcused, false for absent_excused
+  teacherPaid?: boolean;
   notes?: string;
   loggedBy: string;
   timestamp: string;
@@ -281,13 +295,22 @@ export interface AuditLog {
   id: string;
   tenantId: string;
   userName: string;
+  userEmail?: string;
   userRole: UserRole;
+  actionType?: 'create' | 'update' | 'delete' | 'restore' | 'import' | 'workflow';
   actionAr: string;
   actionEn: string;
   module: string;
   details: string;
   timestamp: string;
   ip: string;
+  entityCollection?: keyof DatabaseState;
+  entityId?: string;
+  beforeSnapshot?: any;
+  afterSnapshot?: any;
+  restored?: boolean;
+  restoredAt?: string;
+  restoredBy?: string;
 }
 
 export interface DatabaseState {

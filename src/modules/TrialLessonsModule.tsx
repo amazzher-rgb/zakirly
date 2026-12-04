@@ -4,13 +4,15 @@ import { TrialLesson } from '../types';
 import { Sparkles, CheckCircle2, ArrowLeftRight, UserCheck, Plus, X, Trash2, FileSpreadsheet, Search, Phone, Calendar, Clock, LayoutGrid, Table, Download, MessageSquare, BookOpen, Layers, GraduationCap } from 'lucide-react';
 import { CURRENCIES, getCurrencySymbol } from '../utils/currencyUtils';
 import { GoogleSheetsModal } from '../components/GoogleSheetsModal';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 import { exportToExcel } from '../utils/excelExporter';
 import { formatTime12H } from '../utils/timeUtils';
 import { Time12HPicker } from '../components/Time12HPicker';
 
 export const TrialLessonsModule: React.FC = () => {
-  const { db, lang, convertTrial, currencySymbol, updateDatabaseState, activeTenantId, setActiveTenantId, role } = useApp();
+  const { db, lang, convertTrial, currencySymbol, updateDatabaseState, activeTenantId, setActiveTenantId, role, canPermanentlyDelete } = useApp();
   const [selectedTrial, setSelectedTrial] = useState<TrialLesson | null>(null);
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
   const [numSessions, setNumSessions] = useState(16);
   const [pkgPrice, setPkgPrice] = useState(3200);
   const [paidAmt, setPaidAmt] = useState(3200);
@@ -217,6 +219,10 @@ export const TrialLessonsModule: React.FC = () => {
   };
 
   const handleDeleteTrial = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingTrialId(null);
+      return;
+    }
     updateDatabaseState((draft) => {
       const idx = (draft.trialLessons || []).findIndex((t) => t.id === id);
       if (idx !== -1) {
@@ -271,15 +277,16 @@ export const TrialLessonsModule: React.FC = () => {
   const convertedCount = departmentTrials.filter((t) => t.status === 'converted').length;
   const conversionRate = totalTrials > 0 ? Math.round((convertedCount / totalTrials) * 100) : 0;
 
-  const exportDirectExcel = () => {
-    const sheetTitle =
+  const exportDirectExcel = (targetList: TrialLesson[] = departmentTrials, suffix = '') => {
+    const baseTitle =
       activeTab === 'courses'
         ? 'شيت_الحصص_التجريبية_قسم_الكورسات'
         : activeTab === 'curriculum'
         ? 'شيت_الحصص_التجريبية_قسم_المناهج'
         : 'شيت_الحصص_التجريبية_الشامل';
+    const sheetTitle = suffix ? `${baseTitle}_${suffix}` : baseTitle;
 
-    const data = departmentTrials.map((t) => ({
+    const data = targetList.map((t) => ({
       'كود الطلب': t.id,
       'القسم الأكاديمي': isCourseTrial(t) ? 'قسم الكورسات والتدريب' : 'قسم المناهج الدراسية',
       'اسم الطالب': t.studentNameAr,
@@ -439,6 +446,15 @@ export const TrialLessonsModule: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <button
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-3.5 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-2xl text-xs font-extrabold transition-all flex items-center gap-1.5 shadow-xs"
+            title="رفع شيت Excel للحصص التجريبية"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span>رفع شيت Excel</span>
+          </button>
+
+          <button
             onClick={() => setIsSheetsModalOpen(true)}
             className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-xs font-extrabold shadow-md shadow-emerald-600/20 transition-all flex items-center gap-1.5"
             title="تصدير ومزامنة مع Google Sheets"
@@ -448,7 +464,7 @@ export const TrialLessonsModule: React.FC = () => {
           </button>
 
           <button
-            onClick={exportDirectExcel}
+            onClick={() => exportDirectExcel(departmentTrials)}
             className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-2xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs"
             title="تنزيل شيت تجريبي بصيغة Excel"
           >
@@ -543,6 +559,24 @@ export const TrialLessonsModule: React.FC = () => {
             <option value="converted">المحولة لطالب مشترك</option>
             <option value="cancelled">الملغاة</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportDirectExcel(filteredTrials, statusFilter !== 'all' ? statusFilter : 'مفلتر')}
+            className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل ({filteredTrials.length})</span>
+          </button>
         </div>
 
         {/* View mode toggle */}
@@ -712,13 +746,15 @@ export const TrialLessonsModule: React.FC = () => {
                               </button>
                             )}
 
-                            <button
-                              onClick={() => setDeletingTrialId(trial.id)}
-                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
-                              title="حذف الطلب التجريبي"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {canPermanentlyDelete && (
+                              <button
+                                onClick={() => setDeletingTrialId(trial.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
+                                title="حذف الطلب التجريبي نهائياً (مدير النظام الأقصى)"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -775,13 +811,15 @@ export const TrialLessonsModule: React.FC = () => {
                           {trial.status === 'converted' ? 'مُحوّل' : 'مجدولة'}
                         </span>
 
-                        <button
-                          onClick={() => setDeletingTrialId(trial.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                          title="حذف الطلب التجريبي"
-                        >
-                          <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-                        </button>
+                        {canPermanentlyDelete && (
+                          <button
+                            onClick={() => setDeletingTrialId(trial.id)}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                            title="حذف الطلب التجريبي نهائياً (مدير النظام الأقصى)"
+                          >
+                            <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -893,101 +931,121 @@ export const TrialLessonsModule: React.FC = () => {
         </div>
       )}
 
-      {/* Add Trial Modal */}
+      {/* Add Trial Modal — Balanced Square-Proportioned Responsive Modal for Mobile & Laptop */}
       {isAddTrialOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleCreateTrial} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b pb-3">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <form
+            onSubmit={handleCreateTrial}
+            className="bg-white rounded-3xl w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+          >
+            {/* Compact Sticky Header */}
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-100 bg-slate-50/90 shrink-0">
               <div>
-                <h3 className="font-extrabold text-slate-900 text-base">حجز حصة تجريبية جديدة</h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">حجز حصة تجريبية جديدة</h3>
+                <p className="text-[11px] text-slate-500">
                   تحديد القسم والكورس والمعلم لتسميع الحصة في الشيت المخصص مباشرة
                 </p>
               </div>
-              <button type="button" onClick={() => setIsAddTrialOpen(false)} className="text-slate-400 hover:text-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsAddTrialOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 rounded-xl transition-colors"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-3.5 text-xs">
-              
+            {/* Balanced Compact 2-Column Square-Proportioned Body */}
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3 text-xs">
               {/* Department Selector */}
-              <div>
-                <label className="block text-slate-800 font-extrabold mb-1.5">
-                  القسم التابع له الحصة (تحديد الشيت المستهدف)*
+              <div className="p-2.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5">
+                <label className="block text-slate-800 font-extrabold text-[11px]">
+                  القسم التابع له الحصة*
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     disabled={isRoleCurriculum}
                     onClick={() => setTargetDepartment('courses')}
-                    className={`p-2.5 rounded-xl border text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                    className={`py-2 px-2.5 rounded-xl border text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
                       targetDepartment === 'courses'
                         ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                     } ${isRoleCurriculum ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
-                    <Sparkles className="w-4 h-4" />
-                    <span>قسم الكورسات التدريبية</span>
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">قسم الكورسات</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={isRoleCourses}
                     onClick={() => setTargetDepartment('curriculum')}
-                    className={`p-2.5 rounded-xl border text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                    className={`py-2 px-2.5 rounded-xl border text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
                       targetDepartment === 'curriculum'
                         ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                     } ${isRoleCourses ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
-                    <GraduationCap className="w-4 h-4" />
-                    <span>قسم المناهج الدراسية</span>
+                    <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">قسم المناهج</span>
                   </button>
                 </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  {targetDepartment === 'courses'
-                    ? 'سيتم حفظ الحصة في شيت الكورسات فقط، ولن تظهر في شيت المناهج.'
-                    : 'سيتم حفظ الحصة في شيت المناهج فقط، ولن تظهر في شيت الكورسات.'}
-                </p>
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">اسم الطالب المستهدف*</label>
-                <input
-                  type="text"
-                  required
-                  value={studentNameAr}
-                  onChange={(e) => setStudentNameAr(e.target.value)}
-                  placeholder="مثال: عمر طارق"
-                  className="w-full border border-slate-200 p-2.5 rounded-xl font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                />
+              {/* Grid Row 1: Student Name & Parent Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">اسم الطالب المستهدف*</label>
+                  <input
+                    type="text"
+                    required
+                    value={studentNameAr}
+                    onChange={(e) => setStudentNameAr(e.target.value)}
+                    placeholder="مثال: عمر طارق"
+                    className="w-full border border-slate-200 p-2.5 rounded-xl font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">اسم ولي الأمر</label>
+                  <input
+                    type="text"
+                    value={parentNameAr}
+                    onChange={(e) => setParentNameAr(e.target.value)}
+                    placeholder="مثال: أ. طارق عبد المجيد"
+                    className="w-full border border-slate-200 p-2.5 rounded-xl font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">اسم ولي الأمر</label>
-                <input
-                  type="text"
-                  value={parentNameAr}
-                  onChange={(e) => setParentNameAr(e.target.value)}
-                  placeholder="مثال: أ. طارق عبد المجيد (اختياري)"
-                  className="w-full border border-slate-200 p-2.5 rounded-xl font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                />
+              {/* Grid Row 2: Phone & Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">هاتف ولي الأمر (واتساب)*</label>
+                  <input
+                    type="text"
+                    required
+                    value={parentPhone}
+                    onChange={(e) => setParentPhone(e.target.value)}
+                    placeholder="01012345678 أو +20..."
+                    className="w-full border border-slate-200 p-2.5 rounded-xl font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">تاريخ الحصة*</label>
+                  <input
+                    type="date"
+                    value={scheduledDate}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    className="w-full border border-slate-200 p-2.5 rounded-xl font-mono bg-white"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">هاتف ولي الأمر (واتساب)*</label>
-                <input
-                  type="text"
-                  required
-                  value={parentPhone}
-                  onChange={(e) => setParentPhone(e.target.value)}
-                  placeholder="01012345678 أو +201000000000"
-                  className="w-full border border-slate-200 p-2.5 rounded-xl font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              {/* Grid Row 3: Course & Teacher */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">
                     {targetDepartment === 'courses' ? 'الكورس التدريبي*' : 'المادة الأكاديمية*'}
@@ -1017,36 +1075,42 @@ export const TrialLessonsModule: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">تاريخ الحصة</label>
-                  <input
-                    type="date"
-                    value={scheduledDate}
-                    onChange={(e) => setScheduledDate(e.target.value)}
-                    className="w-full border border-slate-200 p-2.5 rounded-xl font-mono"
-                  />
+              {/* Compact Time Row */}
+              <div className="p-3 bg-blue-50/60 border border-blue-100 rounded-2xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span className="font-extrabold text-slate-800">موعد الحصة التجريبية:</span>
                 </div>
-
-                <div className="col-span-2">
-                  <Time12HPicker
+                <div className="flex items-center gap-2">
+                  <input
+                    type="time"
                     value={scheduledTime}
-                    onChange={setScheduledTime}
-                    label="وقت الحصة (توقيت 12 ساعة)"
+                    onChange={(e) => setScheduledTime(e.target.value)}
+                    className="flex-1 sm:w-36 border border-blue-200 p-2 rounded-xl font-mono font-bold bg-white text-slate-900"
                   />
+                  <span className="px-3 py-2 bg-white border border-blue-200 rounded-xl font-extrabold text-blue-900 text-xs shrink-0">
+                    {formatTime12H(scheduledTime)}
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="pt-3 border-t flex justify-end gap-2 text-xs font-bold">
-              <button type="button" onClick={() => setIsAddTrialOpen(false)} className="px-4 py-2 border rounded-xl hover:bg-slate-50">إلغاء</button>
+            {/* Compact Sticky Footer */}
+            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-slate-50/90 flex items-center justify-end gap-2 text-xs font-bold shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsAddTrialOpen(false)}
+                className="px-4 py-2 border border-slate-200 bg-white rounded-xl hover:bg-slate-100 text-slate-700"
+              >
+                إلغاء
+              </button>
               <button
                 type="submit"
-                className={`px-5 py-2 text-white rounded-xl shadow-md ${
+                className={`px-5 py-2 text-white rounded-xl shadow-md font-extrabold ${
                   targetDepartment === 'courses' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'
                 }`}
               >
-                حفظ الحصة في شيت {targetDepartment === 'courses' ? 'الكورسات' : 'المناهج'}
+                حفظ في شيت {targetDepartment === 'courses' ? 'الكورسات' : 'المناهج'}
               </button>
             </div>
           </form>
@@ -1066,6 +1130,13 @@ export const TrialLessonsModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        type="trial_lessons"
+      />
 
     </div>
   );

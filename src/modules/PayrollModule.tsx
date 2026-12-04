@@ -1,20 +1,25 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { PayrollRecord } from '../types';
-import { Banknote, Printer, CheckCircle2, Calendar, Sparkles, Lock, Users, Award, Clock, Eye, Check, RotateCcw, Gift, Save, Download } from 'lucide-react';
+import { Banknote, Printer, CheckCircle2, Calendar, Sparkles, Lock, Users, Award, Clock, Eye, Check, RotateCcw, Gift, Save, Download, FileSpreadsheet, Search } from 'lucide-react';
 import { generateSalarySlipPDF } from '../utils/pdfGenerator';
 import { getTeacherCycleSessions, getTeacherPostCycleSessions, getTeacherCompletedSessions } from '../utils/accountingUtils';
 import { CompletedSessionsDetailsModal } from '../components/CompletedSessionsDetailsModal';
 import { AccountingCycleSelectorBar } from '../components/AccountingCycleSelectorBar';
+import { ExcelImportModal } from '../components/ExcelImportModal';
+import { exportToExcel } from '../utils/excelExporter';
 import { Teacher } from '../types';
 
 export const PayrollModule: React.FC = () => {
-  const { db, lang, runPayroll, settleTeacherPayroll, unsettleTeacherPayroll, reopenAccountingCycle, updatePayrollAdjustment, currencySymbol, activeCycle } = useApp();
+  const { db, lang, runPayroll, settleTeacherPayroll, unsettleTeacherPayroll, reopenAccountingCycle, updatePayrollAdjustment, currencySymbol, activeCycle, activeTenantId } = useApp();
 
   const [isCalculating, setIsCalculating] = useState(false);
   const [isReopening, setIsReopening] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [viewingDetailsTeacher, setViewingDetailsTeacher] = useState<Teacher | null>(null);
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [settlementFilter, setSettlementFilter] = useState<'all' | 'settled' | 'pending'>('all');
   const [editingAdjustment, setEditingAdjustment] = useState<{
     teacherId: string;
     teacherNameAr: string;
@@ -54,32 +59,33 @@ export const PayrollModule: React.FC = () => {
     setTimeout(() => setSuccessMsg(null), 6000);
   };
 
-  // Build payroll list for all teachers (either saved or live calculated preview)
+  // Build payroll list for ALL teachers (1:1 parity with TeachersModule)
   const teachers = db.teachers || [];
   const payrollsList: (PayrollRecord & { isSaved?: boolean; carriedOverForNextCycle?: number })[] = teachers.map((teacher) => {
     const saved = db.payrolls.find(
       (p) => p.teacherId === teacher.id && p.month === activeCycle.month && p.year === activeCycle.year
     );
 
-    const postCycleCount = getTeacherPostCycleSessions(teacher.id, activeCycle, db.attendance || [], db.sessions || []);
+    const postCycleCount = getTeacherPostCycleSessions(teacher.id, activeCycle, db.attendance || [], db.sessions || [], teacher, db.payrolls);
     const rate = Number(saved?.ratePerSession || teacher.perSessionRate || teacher.hourlyRate || 200);
 
     if (saved) {
       const isSettled = saved.status === 'paid' || saved.isSettled;
       return {
         ...saved,
+        teacherNameAr: teacher.nameAr,
         isSaved: true,
         isSettled,
         carriedOverForNextCycle: postCycleCount,
       };
     }
 
-    const count = getTeacherCycleSessions(teacher.id, activeCycle, db.attendance || [], db.sessions || [], teacher);
-    const gross = count * rate;
+    const count = getTeacherCycleSessions(teacher.id, activeCycle, db.attendance || [], db.sessions || [], teacher, db.payrolls);
+    const gross = Math.round(count * rate * 100) / 100;
 
     return {
       id: `preview-${teacher.id}-${activeCycle.month}-${activeCycle.year}`,
-      tenantId: teacher.tenantId || 'tenant-zakirly-curriculum',
+      tenantId: teacher.tenantId || activeTenantId,
       teacherId: teacher.id,
       teacherNameAr: teacher.nameAr,
       month: activeCycle.month,
@@ -98,9 +104,39 @@ export const PayrollModule: React.FC = () => {
     };
   });
 
+  const filteredPayrolls = payrollsList.filter((pay) => {
+    const matchesSearch = !searchTerm.trim() || pay.teacherNameAr.toLowerCase().includes(searchTerm.toLowerCase());
+    const isSettled = pay.status === 'paid' || pay.isSettled;
+    const matchesSettlement =
+      settlementFilter === 'all' ||
+      (settlementFilter === 'settled' && isSettled) ||
+      (settlementFilter === 'pending' && !isSettled);
+    return matchesSearch && matchesSettlement;
+  });
+
+  const handleExportExcel = (targetList = filteredPayrolls, suffix = '') => {
+    const exportData = targetList.map((p) => ({
+      'اسم المعلم': p.teacherNameAr,
+      'الدورة المحاسبية': activeCycle.shortLabelAr,
+      'الحصص المنفذة حتى 25': p.sessionsCount,
+      'حصص مرحلة بعد 25': p.carriedOverForNextCycle || 0,
+      'سعر الحصة (ج.م)': p.ratePerSession,
+      'الإجمالي (ج.م)': p.grossAmount,
+      'المكافآت (ج.م)': p.bonus || 0,
+      'الخصومات (ج.م)': p.deductions || 0,
+      'الصافي المستحق (ج.م)': p.netSalary,
+      'حالة المحاسبة': p.status === 'paid' || p.isSettled ? 'تمت المحاسبة' : 'قيد الانتظار',
+      'ملاحظات': p.notes || '',
+    }));
+    const fileName = suffix
+      ? `مسير_الرواتب_${suffix}_${activeCycle.shortLabelAr}`
+      : `مسير_الرواتب_${activeCycle.shortLabelAr}`;
+    exportToExcel(exportData, fileName, 'مسير_الرواتب');
+  };
+
   // KPI Summary
   const totalTeachers = payrollsList.length;
-  const totalSessions = payrollsList.reduce((acc, p) => acc + (p.sessionsCount || 0), 0);
+  const totalSessions = Math.round(payrollsList.reduce((acc, p) => acc + (p.sessionsCount || 0), 0) * 100) / 100;
   const totalGross = payrollsList.reduce((acc, p) => acc + (p.grossAmount || 0), 0);
   const totalNet = payrollsList.reduce((acc, p) => acc + (p.netSalary || 0), 0);
 
@@ -122,8 +158,26 @@ export const PayrollModule: React.FC = () => {
           </p>
         </div>
 
-        {/* Run Payroll Actions */}
+        {/* Run Payroll Actions + Excel Upload/Download */}
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span>رفع Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportExcel(payrollsList)}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4 text-blue-600" />
+            <span>تحميل Excel</span>
+          </button>
+
           <button
             disabled={isCalculating || isReopening}
             onClick={handleRunPayroll}
@@ -217,6 +271,60 @@ export const PayrollModule: React.FC = () => {
         )}
       </div>
 
+      {/* Internal Filter Bar with Upload & Download */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 text-xs">
+        <div className="flex flex-1 items-center gap-2 flex-wrap">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="بحث باسم المعلم في مسير الرواتب..."
+              className="w-full bg-slate-50 border border-slate-200 ps-9 pe-3 py-2 rounded-xl text-xs font-medium"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {[
+              { id: 'all', label: `الكل (${payrollsList.length})` },
+              { id: 'pending', label: 'غير محاسَب' },
+              { id: 'settled', label: 'تمت المحاسبة' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSettlementFilter(tab.id as any)}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                  settlementFilter === tab.id ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExportExcel(filteredPayrolls, settlementFilter === 'all' ? '' : settlementFilter)}
+            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل الفلتر ({filteredPayrolls.length})</span>
+          </button>
+        </div>
+      </div>
+
       {/* Payroll Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
@@ -234,14 +342,14 @@ export const PayrollModule: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-800 font-medium">
-              {payrollsList.length === 0 ? (
+              {filteredPayrolls.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-8 text-center text-slate-500 font-bold">
-                    لا يوجد معلمون مسجلون في النظام حالياً.
+                    لا يوجد معلمون مطابقون للبحث في النظام حالياً.
                   </td>
                 </tr>
               ) : (
-                payrollsList.map((pay) => {
+                filteredPayrolls.map((pay) => {
                   const teacher = db.teachers.find((t) => t.id === pay.teacherId);
                   const isSettled = pay.status === 'paid' || pay.isSettled;
 
@@ -399,7 +507,8 @@ export const PayrollModule: React.FC = () => {
           onClose={() => setViewingDetailsTeacher(null)}
           title={`تفاصيل الحصص المنفذة للمعلم: ${viewingDetailsTeacher.nameAr}`}
           subtitle={`كود المعلم: ${viewingDetailsTeacher.code} | أجر الحصة: ${viewingDetailsTeacher.perSessionRate} ج.م`}
-          sessions={getTeacherCompletedSessions(viewingDetailsTeacher, db.sessions, db.attendance)}
+          sessions={getTeacherCompletedSessions(viewingDetailsTeacher, db.sessions, db.attendance, activeCycle, db.payrolls)}
+          cycle={activeCycle}
         />
       )}
 
@@ -539,6 +648,13 @@ export const PayrollModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        type="payrolls"
+      />
     </div>
   );
 };

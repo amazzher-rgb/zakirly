@@ -1,4 +1,31 @@
-import { AttendanceRecord, Student, Teacher, ScheduledSession, DatabaseState, PayrollRecord, CourseSubject } from '../types';
+import { AttendanceRecord, AttendanceStatus, Student, Teacher, ScheduledSession, DatabaseState, PayrollRecord, CourseSubject } from '../types';
+import { getEgyptDateString } from './timeUtils';
+
+/**
+ * Exact academy billing impact per attendance status:
+ * - present / late: deducts 1 session from student, credits 1.0 full session to teacher
+ * - absent_excused: deducts 0 from student, credits 0 to teacher
+ * - absent_unexcused: deducts 1 session from student, credits 0.5 (half session rate) to teacher
+ */
+export function getAttendanceImpact(status?: AttendanceStatus | string): {
+  studentDelta: number; // -1 or 0 (change to remainingSessions)
+  studentCompletedDelta: number; // +1 or 0
+  teacherSessionWeight: number; // 1, 0.5, or 0
+  labelAr: string;
+} {
+  switch (status) {
+    case 'present':
+      return { studentDelta: -1, studentCompletedDelta: 1, teacherSessionWeight: 1, labelAr: 'حاضر (خصم حصة / أجر كامل)' };
+    case 'late':
+      return { studentDelta: -1, studentCompletedDelta: 1, teacherSessionWeight: 1, labelAr: 'متأخر (خصم حصة / أجر كامل)' };
+    case 'absent_unexcused':
+      return { studentDelta: -1, studentCompletedDelta: 1, teacherSessionWeight: 0.5, labelAr: 'غائب بدون عذر (خصم حصة / نصف أجر للمعلم)' };
+    case 'absent_excused':
+      return { studentDelta: 0, studentCompletedDelta: 0, teacherSessionWeight: 0, labelAr: 'غائب بعذر (لا يُخصم ولا يُحسب للمعلم)' };
+    default:
+      return { studentDelta: 0, studentCompletedDelta: 0, teacherSessionWeight: 0, labelAr: 'غير محدد' };
+  }
+}
 
 /**
  * Normalizes Arabic text to handle spelling variations (e.g., أ/إ/آ -> ا, ة -> ه, ى -> ي),
@@ -102,7 +129,7 @@ export function getAccountingCycle(month: number, year: number): AccountingCycle
   const labelAr = `${shortLabelAr} (${26} ${prevMonthName} - ${25} ${targetMonthName})`;
   const labelEn = `${targetMonthName} ${targetYear} Accounting Cycle (26 ${prevMonthName} - 25 ${targetMonthName})`;
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getEgyptDateString();
   const isCurrent = todayStr >= startDate && todayStr <= endDate;
   const isClosed = todayStr > endDate;
 
@@ -229,7 +256,8 @@ export function isDateInAccountingCycle(dateStr: string, cycle: AccountingCycle)
 }
 
 /**
- * Calculates the exact completed sessions count for a teacher within a specific accounting cycle (26th of M-1 to 25th of M).
+ * Calculates the exact billable sessions weight for a teacher within a specific accounting cycle (26th of M-1 to 25th of M).
+ * Supports fractional credits: present/late = 1.0, absent_unexcused = 0.5, absent_excused = 0.0.
  */
 export function getTeacherCycleSessions(
   teacherId: string,
@@ -242,37 +270,51 @@ export function getTeacherCycleSessions(
   const start = cycle.startDate;
   const end = cycle.endDate;
 
-  const attCount = attendanceRecords.filter((a) => {
+  const matchedAttendance = attendanceRecords.filter((a) => {
     const isTeacher =
       a.teacherId === teacherId ||
       (teacherObj && (a.teacherNameAr === teacherObj.nameAr || isArabicNameMatch(a.teacherNameAr, teacherObj.nameAr)));
     if (!isTeacher) return false;
-    if (a.status !== 'present' && a.status !== 'late') return false;
     const cleanDate = (a.date || '').split('T')[0];
     return cleanDate >= start && cleanDate <= end;
   });
 
-  const sessCount = sessions.filter((s) => {
+  // Track (sessionId + date) covered by attendance records so attendance status is authoritative
+  const coveredSessionDates = new Set<string>();
+  let totalWeight = 0;
+
+  matchedAttendance.forEach((a) => {
+    const cleanDate = (a.date || '').split('T')[0];
+    if (a.sessionId) {
+      coveredSessionDates.add(`${a.sessionId}::${cleanDate}`);
+    }
+    const weight =
+      typeof a.teacherSessionWeight === 'number'
+        ? a.teacherSessionWeight
+        : getAttendanceImpact(a.status).teacherSessionWeight;
+    totalWeight += weight;
+  });
+
+  // Add completed sessions inside this cycle ONLY if they do not already have an attendance record on that date
+  sessions.forEach((s) => {
     const isTeacher =
       s.teacherId === teacherId ||
       (teacherObj && (s.teacherNameAr === teacherObj.nameAr || isArabicNameMatch(s.teacherNameAr, teacherObj.nameAr)));
-    if (!isTeacher || s.status !== 'completed') return false;
+    if (!isTeacher || s.status !== 'completed') return;
     const cleanDate = (s.lastCompletedDate || s.completedAt || s.date || '').split('T')[0];
-    return cleanDate >= start && cleanDate <= end;
+    if (cleanDate < start || cleanDate > end) return;
+    const key = `${s.id}::${cleanDate}`;
+    if (!coveredSessionDates.has(key)) {
+      coveredSessionDates.add(key);
+      totalWeight += 1;
+    }
   });
 
-  const uniqueSessionIds = new Set([
-    ...attCount.map((a) => a.sessionId).filter(Boolean),
-    ...sessCount.map((s) => s.id).filter(Boolean),
-  ]);
-
-  const exactCount = Math.max(attCount.length, sessCount.length, uniqueSessionIds.size);
-
-  return exactCount;
+  return Math.round(totalWeight * 100) / 100;
 }
 
 /**
- * Calculates completed sessions count executed AFTER the 25th of the cycle (or accumulated for the new active cycle after settlement).
+ * Calculates completed billable sessions weight executed AFTER the 25th of the cycle.
  */
 export function getTeacherPostCycleSessions(
   teacherId: string,
@@ -284,33 +326,46 @@ export function getTeacherPostCycleSessions(
 ): number {
   const end = cycle.endDate;
 
-  const attCount = attendanceRecords.filter((a: any) => {
+  const matchedAttendance = attendanceRecords.filter((a: any) => {
     const isTeacher =
       a.teacherId === teacherId ||
       (teacherObj && (a.teacherNameAr === teacherObj.nameAr || isArabicNameMatch(a.teacherNameAr, teacherObj.nameAr)));
     if (!isTeacher) return false;
-    if (a.status !== 'present' && a.status !== 'late') return false;
     const cleanDate = (a.date || '').split('T')[0];
     if (a.teacherPaid) return false;
     return cleanDate > end;
   });
 
-  const sessCount = sessions.filter((s: any) => {
+  const coveredSessionDates = new Set<string>();
+  let totalWeight = 0;
+
+  matchedAttendance.forEach((a) => {
+    const cleanDate = (a.date || '').split('T')[0];
+    if (a.sessionId) {
+      coveredSessionDates.add(`${a.sessionId}::${cleanDate}`);
+    }
+    const weight =
+      typeof a.teacherSessionWeight === 'number'
+        ? a.teacherSessionWeight
+        : getAttendanceImpact(a.status).teacherSessionWeight;
+    totalWeight += weight;
+  });
+
+  sessions.forEach((s: any) => {
     const isTeacher =
       s.teacherId === teacherId ||
       (teacherObj && (s.teacherNameAr === teacherObj.nameAr || isArabicNameMatch(s.teacherNameAr, teacherObj.nameAr)));
-    if (!isTeacher || s.status !== 'completed') return false;
+    if (!isTeacher || s.status !== 'completed') return;
     const cleanDate = (s.lastCompletedDate || s.completedAt || s.date || '').split('T')[0];
-    if (s.teacherPaid) return false;
-    return cleanDate > end;
+    if (s.teacherPaid || cleanDate <= end) return;
+    const key = `${s.id}::${cleanDate}`;
+    if (!coveredSessionDates.has(key)) {
+      coveredSessionDates.add(key);
+      totalWeight += 1;
+    }
   });
 
-  const uniqueSessionIds = new Set([
-    ...attCount.map((a: any) => a.sessionId).filter(Boolean),
-    ...sessCount.map((s: any) => s.id).filter(Boolean),
-  ]);
-
-  return Math.max(attCount.length, sessCount.length, uniqueSessionIds.size);
+  return Math.round(totalWeight * 100) / 100;
 }
 
 /**
@@ -332,67 +387,89 @@ export function getTeacherCompletedSessions(
     (p) => p.teacherId === teacher.id && p.month === currentCycle.month && p.year === currentCycle.year && (p.status === 'paid' || p.isSettled)
   );
 
-  // 1. Scheduled sessions for this teacher
-  const teacherSessions = sessions.filter(
-    (s) => s.teacherId === teacher.id || (s.teacherNameAr && s.teacherNameAr === teacher.nameAr)
-  );
-
-  teacherSessions.forEach((s) => {
-    const hasAttendancePresent = attendanceRecords.some(
-      (a) =>
-        (a.sessionId === s.id || (a.date === s.date && (a.teacherId === teacher.id || a.teacherNameAr === teacher.nameAr))) &&
-        (a.status === 'present' || a.status === 'late')
-    );
-
-    if (s.status === 'completed' || s.completedAt || hasAttendancePresent) {
-      const cleanDate = (s.date || '').split('T')[0];
-      const isPaid = s.teacherPaid || (isCycleSettled && currentCycle && cleanDate <= currentCycle.endDate);
-
-      result.push({
-        ...s,
-        status: 'completed',
-        teacherNameAr: s.teacherNameAr || teacher.nameAr,
-        subjectNameAr: s.subjectNameAr || (Array.isArray(teacher.subjects) ? teacher.subjects[0] : teacher.subjects) || 'مادة دراسية',
-        teacherPaid: isPaid,
-      });
-      if (s.id) processedSessionIds.add(s.id);
-    }
-  });
-
-  // 2. Attendance records where student/teacher was present but not already in result
+  // 1. Attendance records are authoritative (handles multiple weeks of the same recurring session + half-credit unexcused absence)
+  const processedKeys = new Set<string>();
   const teacherAttendance = attendanceRecords.filter((a) => {
-    if (a.teacherId !== teacher.id && a.teacherNameAr !== teacher.nameAr) return false;
-    if (a.status !== 'present' && a.status !== 'late') return false;
-    if (a.sessionId && processedSessionIds.has(a.sessionId)) return false;
-    return true;
+    const isTeacher =
+      a.teacherId === teacher.id ||
+      (a.teacherNameAr && isArabicNameMatch(a.teacherNameAr, teacher.nameAr));
+    if (!isTeacher) return false;
+    const weight =
+      typeof a.teacherSessionWeight === 'number'
+        ? a.teacherSessionWeight
+        : getAttendanceImpact(a.status).teacherSessionWeight;
+    return weight > 0;
   });
 
   teacherAttendance.forEach((att: any, idx) => {
     const cleanDate = (att.date || '').split('T')[0];
+    if (att.sessionId) {
+      processedKeys.add(`${att.sessionId}::${cleanDate}`);
+    }
     const isPaid = att.teacherPaid || (isCycleSettled && currentCycle && cleanDate <= currentCycle.endDate);
+    const weight =
+      typeof att.teacherSessionWeight === 'number'
+        ? att.teacherSessionWeight
+        : getAttendanceImpact(att.status).teacherSessionWeight;
+    const matchedSession = sessions.find((s) => s.id === att.sessionId);
 
     result.push({
-      id: att.sessionId || `att-session-${teacher.id}-${idx}-${att.date}`,
+      id: `${att.id || att.sessionId || `att-session-${teacher.id}-${idx}`}`,
       tenantId: att.tenantId || teacher.tenantId || 'tenant-zakirly-curriculum',
-      code: `SES-ATT-${idx + 1}`,
-      courseId: att.courseId || 'cs-101',
-      subjectNameAr: att.subjectNameAr || (Array.isArray(teacher.subjects) ? teacher.subjects[0] : teacher.subjects) || 'مادة دراسية',
+      code: matchedSession?.code || `SES-ATT-${idx + 1}`,
+      courseId: att.courseId || matchedSession?.courseId || 'cs-101',
+      subjectNameAr:
+        att.subjectNameAr ||
+        matchedSession?.subjectNameAr ||
+        (Array.isArray(teacher.subjects) ? teacher.subjects[0] : teacher.subjects) ||
+        'مادة دراسية',
       teacherId: teacher.id,
       teacherNameAr: teacher.nameAr,
-      studentId: att.studentId || 'stu-gen',
-      studentNameAr: att.studentNameAr || 'طالب مخصص',
-      date: cleanDate || new Date().toISOString().split('T')[0],
-      startTime: '16:00',
-      endTime: '17:00',
-      durationMinutes: 60,
+      studentId: att.studentId || matchedSession?.studentId || 'stu-gen',
+      studentNameAr: att.studentNameAr || matchedSession?.studentNameAr || 'طالب مخصص',
+      date: cleanDate || getEgyptDateString(),
+      startTime: matchedSession?.startTime || '16:00',
+      endTime: matchedSession?.endTime || '17:00',
+      durationMinutes: matchedSession?.durationMinutes || 60,
       status: 'completed',
-      completedAt: att.date || new Date().toISOString(),
-      notes: att.notes || 'حصة منفذة بنجاح وفق سجل الحضور',
+      completedAt: att.timestamp || att.date || new Date().toISOString(),
+      notes:
+        weight === 0.5
+          ? `غائب بدون عذر — نصف أجر للمعلم (0.5 حصة)${att.notes ? ` | ${att.notes}` : ''}`
+          : att.notes || 'حصة منفذة بنجاح وفق سجل الحضور',
       teacherPaid: isPaid,
     });
   });
 
-  return result.sort((a, b) => b.date.localeCompare(a.date));
+  // 2. Completed scheduled sessions without a matching attendance record on that date
+  const teacherSessions = sessions.filter(
+    (s) => s.teacherId === teacher.id || (s.teacherNameAr && isArabicNameMatch(s.teacherNameAr, teacher.nameAr))
+  );
+
+  teacherSessions.forEach((s) => {
+    if (s.status !== 'completed') return;
+    const cleanDate = (s.lastCompletedDate || s.completedAt || s.date || '').split('T')[0];
+    const key = `${s.id}::${cleanDate}`;
+    if (processedKeys.has(key)) return;
+    // Skip if there is an absent_excused record for this session on this date
+    const hasExcused = attendanceRecords.some(
+      (a) => a.sessionId === s.id && (a.date || '').split('T')[0] === cleanDate && a.status === 'absent_excused'
+    );
+    if (hasExcused) return;
+    processedKeys.add(key);
+
+    const isPaid = s.teacherPaid || (isCycleSettled && currentCycle && cleanDate <= currentCycle.endDate);
+    result.push({
+      ...s,
+      date: cleanDate || s.date,
+      status: 'completed',
+      teacherNameAr: s.teacherNameAr || teacher.nameAr,
+      subjectNameAr: s.subjectNameAr || (Array.isArray(teacher.subjects) ? teacher.subjects[0] : teacher.subjects) || 'مادة دراسية',
+      teacherPaid: isPaid,
+    });
+  });
+
+  return result.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 }
 
 /**
@@ -413,70 +490,78 @@ export function getStudentCompletedSessions(
 
   const studentNameClean = (student.nameAr || '').trim().toLowerCase();
 
-  // 1. Scheduled sessions for this student
+  // 1. Attendance records that deduct a session from student (present, late, absent_unexcused) — excluding absent_excused
+  const processedKeys = new Set<string>();
+  const studentAttendance = attendanceRecords.filter((a) => {
+    const isStu =
+      (a.studentId && a.studentId === student.id) ||
+      (a.studentNameAr && studentNameClean && isArabicNameMatch(a.studentNameAr, student.nameAr)) ||
+      (student.code && (a as any).studentCode === student.code);
+    if (!isStu) return false;
+    const impact = getAttendanceImpact(a.status);
+    return impact.studentDelta < 0;
+  });
+
+  studentAttendance.forEach((att: any, idx) => {
+    const cleanDate = (att.date || '').split('T')[0];
+    if (att.sessionId) processedKeys.add(`${att.sessionId}::${cleanDate}`);
+    const matchedSession = sessions.find((s) => s.id === att.sessionId);
+    const subject = att.subjectNameAr || matchedSession?.subjectNameAr || (att.courseId && courses.find((c) => c.id === att.courseId)?.titleAr) || 'مادة دراسية';
+    const teacherName = att.teacherNameAr || matchedSession?.teacherNameAr || (att.teacherId && teachers.find((t) => t.id === att.teacherId)?.nameAr) || student.assignedTeacherNameAr || 'معلم المادة';
+
+    result.push({
+      id: att.id || att.sessionId || `att-stu-session-${student.id}-${idx}-${cleanDate || idx}`,
+      tenantId: att.tenantId || student.tenantId || 'tenant-zakirly-curriculum',
+      code: matchedSession?.code || `SES-STU-${idx + 1}`,
+      courseId: att.courseId || matchedSession?.courseId || (student.enrolledCourseIds && student.enrolledCourseIds[0]) || 'cs-101',
+      subjectNameAr: subject,
+      teacherId: att.teacherId || matchedSession?.teacherId || student.assignedTeacherId || 'tch-3001',
+      teacherNameAr: teacherName,
+      studentId: student.id,
+      studentNameAr: student.nameAr,
+      date: cleanDate || getEgyptDateString(),
+      startTime: att.startTime || matchedSession?.startTime || '16:00',
+      endTime: att.endTime || matchedSession?.endTime || '17:00',
+      durationMinutes: att.durationMinutes || matchedSession?.durationMinutes || 60,
+      status: 'completed',
+      completedAt: att.timestamp || att.date || new Date().toISOString(),
+      notes:
+        att.status === 'absent_unexcused'
+          ? `غائب بدون عذر (تم خصم الحصة)${att.notes ? ` | ${att.notes}` : ''}`
+          : att.notes || 'حصة منفذة ومسجلة بسجل الحضور',
+      teacherPaid: att.teacherPaid || false,
+    });
+  });
+
+  // 2. Scheduled sessions marked completed without an attendance record on that date
   const studentSessions = sessions.filter((s) => {
     if (s.studentId && s.studentId === student.id) return true;
-    if (s.studentNameAr && studentNameClean && s.studentNameAr.trim().toLowerCase() === studentNameClean) return true;
+    if (s.studentNameAr && studentNameClean && isArabicNameMatch(s.studentNameAr, student.nameAr)) return true;
     if (student.code && (s as any).studentCode === student.code) return true;
     return false;
   });
 
   studentSessions.forEach((s) => {
-    const hasAttendancePresent = attendanceRecords.some(
-      (a) =>
-        (a.sessionId === s.id || (a.date === s.date && (a.studentId === student.id || (a.studentNameAr && a.studentNameAr.trim().toLowerCase() === studentNameClean)))) &&
-        (a.status === 'present' || a.status === 'late' || (a.status as string) === 'completed')
+    if (s.status !== 'completed') return;
+    const cleanDate = (s.lastCompletedDate || s.completedAt || s.date || '').split('T')[0];
+    const key = `${s.id}::${cleanDate}`;
+    if (processedKeys.has(key)) return;
+    const hasExcused = attendanceRecords.some(
+      (a) => a.sessionId === s.id && (a.date || '').split('T')[0] === cleanDate && a.status === 'absent_excused'
     );
+    if (hasExcused) return;
+    processedKeys.add(key);
 
-    if (s.status === 'completed' || s.completedAt || hasAttendancePresent || !s.status) {
-      const subject = s.subjectNameAr || (s.courseId && courses.find((c) => c.id === s.courseId)?.titleAr) || 'مادة دراسية';
-      const teacherName = s.teacherNameAr || (s.teacherId && teachers.find((t) => t.id === s.teacherId)?.nameAr) || student.assignedTeacherNameAr || 'معلم المادة';
-
-      result.push({
-        ...s,
-        status: 'completed',
-        studentNameAr: s.studentNameAr || student.nameAr,
-        teacherNameAr: teacherName,
-        subjectNameAr: subject,
-      });
-      if (s.id) processedSessionIds.add(s.id);
-    }
-  });
-
-  // 2. Attendance records where student attended
-  const studentAttendance = attendanceRecords.filter((a) => {
-    if (a.studentId && a.studentId === student.id) return true;
-    if (a.studentNameAr && studentNameClean && a.studentNameAr.trim().toLowerCase() === studentNameClean) return true;
-    if (student.code && (a as any).studentCode === student.code) return true;
-    return false;
-  });
-
-  studentAttendance.forEach((att: any, idx) => {
-    if (att.sessionId && processedSessionIds.has(att.sessionId)) return;
-    if (att.status !== 'present' && att.status !== 'late' && att.status !== 'completed' && att.status !== undefined) return;
-
-    const cleanDate = (att.date || '').split('T')[0];
-    const subject = att.subjectNameAr || (att.courseId && courses.find((c) => c.id === att.courseId)?.titleAr) || 'مادة دراسية';
-    const teacherName = att.teacherNameAr || (att.teacherId && teachers.find((t) => t.id === att.teacherId)?.nameAr) || student.assignedTeacherNameAr || 'معلم المادة';
+    const subject = s.subjectNameAr || (s.courseId && courses.find((c) => c.id === s.courseId)?.titleAr) || 'مادة دراسية';
+    const teacherName = s.teacherNameAr || (s.teacherId && teachers.find((t) => t.id === s.teacherId)?.nameAr) || student.assignedTeacherNameAr || 'معلم المادة';
 
     result.push({
-      id: att.sessionId || `att-stu-session-${student.id}-${idx}-${cleanDate || idx}`,
-      tenantId: att.tenantId || student.tenantId || 'tenant-zakirly-curriculum',
-      code: `SES-STU-${idx + 1}`,
-      courseId: att.courseId || (student.enrolledCourseIds && student.enrolledCourseIds[0]) || 'cs-101',
-      subjectNameAr: subject,
-      teacherId: att.teacherId || student.assignedTeacherId || 'tch-3001',
-      teacherNameAr: teacherName,
-      studentId: student.id,
-      studentNameAr: student.nameAr,
-      date: cleanDate || new Date().toISOString().split('T')[0],
-      startTime: att.startTime || '16:00',
-      endTime: att.endTime || '17:00',
-      durationMinutes: att.durationMinutes || 60,
+      ...s,
+      date: cleanDate || s.date,
       status: 'completed',
-      completedAt: att.timestamp || att.date || new Date().toISOString(),
-      notes: att.notes || 'حصة منفذة ومسجلة بسجل الحضور',
-      teacherPaid: att.teacherPaid || false,
+      studentNameAr: s.studentNameAr || student.nameAr,
+      teacherNameAr: teacherName,
+      subjectNameAr: subject,
     });
   });
 
@@ -609,9 +694,8 @@ export function calculateStudentRolloverSessions(
   attendance: AttendanceRecord[],
   cycle: AccountingCycle
 ): number {
-  // Count sessions completed prior to cycle.startDate
   const priorCompletedSessions = attendance.filter(
-    (a) => a.studentId === student.id && a.date < cycle.startDate && (a.status === 'present' || a.status === 'late')
+    (a) => a.studentId === student.id && a.date < cycle.startDate && getAttendanceImpact(a.status).studentDelta < 0
   ).length;
 
   // Carried over is total package sessions minus completed in prior cycles

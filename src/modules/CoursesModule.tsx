@@ -1,16 +1,20 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { CourseSubject, TrialLesson } from '../types';
-import { BookOpen, Plus, Edit2, Trash2, Clock, DollarSign, X, Layers, Search, LayoutGrid, List, Sparkles, FileSpreadsheet, CheckCircle2 } from 'lucide-react';
-import { Time12HPicker } from '../components/Time12HPicker';
+import { BookOpen, Plus, Edit2, Trash2, Clock, DollarSign, X, Layers, Search, LayoutGrid, List, Sparkles, FileSpreadsheet, CheckCircle2, Download } from 'lucide-react';
+import { exportToExcel } from '../utils/excelExporter';
+import { ExcelImportModal } from '../components/ExcelImportModal';
+import { formatTime12H } from '../utils/timeUtils';
 
 export const CoursesModule: React.FC = () => {
-  const { db, lang, searchQuery, currencySymbol, activeTenantId, setActiveTenantId, setActiveModule, updateDatabaseState } = useApp();
+  const { db, lang, searchQuery, currencySymbol, activeTenantId, setActiveTenantId, setActiveModule, updateDatabaseState, canPermanentlyDelete } = useApp();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
   const [editingCourse, setEditingCourse] = useState<CourseSubject | null>(null);
   const [deletingCourseId, setDeletingCourseId] = useState<string | null>(null);
   const [mobileViewMode, setMobileViewMode] = useState<'grid' | 'list'>('grid');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 
   // Quick Trial Booking State
   const [isQuickTrialOpen, setIsQuickTrialOpen] = useState(false);
@@ -90,9 +94,10 @@ export const CoursesModule: React.FC = () => {
     const matchesQuery =
       c.titleAr.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.code.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesStatus = statusFilter === 'all' || c.status === statusFilter;
 
     if (isCoursesDepartment) {
-      return matchesQuery;
+      return matchesQuery && matchesStatus;
     }
 
     const isAcademic =
@@ -103,8 +108,24 @@ export const CoursesModule: React.FC = () => {
       c.code.startsWith('MTH') ||
       c.code.startsWith('CS') ||
       c.code.startsWith('PHY');
-    return isAcademic && matchesQuery;
+    return isAcademic && matchesQuery && matchesStatus;
   });
+
+  const handleExportExcel = (targetList = displayedCourses, suffix = '') => {
+    const exportData = targetList.map((c) => ({
+      'الكود': c.code,
+      'اسم المادة / الكورس': c.titleAr,
+      'الاسم بالإنجليزية': c.titleEn || '',
+      'التصنيف': c.category || 'academic',
+      'المستوى': c.level || '',
+      'سعر الحصة': c.pricePerSession,
+      'المدة (دقيقة)': c.suggestedDurationMinutes,
+      'الحالة': c.status === 'active' ? 'مفعل' : 'غير مفعل',
+      'الوصف': c.descriptionAr || '',
+    }));
+    const baseName = isCoursesDepartment ? 'قائمة_الكورسات_التدريبية' : 'قائمة_المناهج_الأكاديمية';
+    exportToExcel(exportData, suffix ? `${baseName}_${suffix}` : baseName, 'الكورسات_والمناهج');
+  };
 
   const handleOpenAdd = () => {
     setEditingCourse(null);
@@ -176,6 +197,10 @@ export const CoursesModule: React.FC = () => {
   };
 
   const handleDelete = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingCourseId(null);
+      return;
+    }
     updateDatabaseState((draft) => {
       const idx = draft.courseSubjects.findIndex((c) => c.id === id);
       if (idx !== -1) {
@@ -235,6 +260,24 @@ export const CoursesModule: React.FC = () => {
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span>رفع Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportExcel(displayedCourses)}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4 text-blue-600" />
+            <span>تحميل Excel</span>
+          </button>
+
           {isCoursesDepartment && (
             <button
               onClick={() => {
@@ -255,6 +298,47 @@ export const CoursesModule: React.FC = () => {
           >
             <Plus className="w-4 h-4" />
             <span>{isCoursesDepartment ? (lang === 'ar' ? 'إضافة كورس تدريبي' : 'Add Course') : (lang === 'ar' ? 'إضافة منهج أكاديمي' : 'Add Curriculum')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Internal Status Filter Bar with Upload & Download */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+          {[
+            { id: 'all', label: `الكل (${displayedCourses.length})` },
+            { id: 'active', label: 'مفعل' },
+            { id: 'inactive', label: 'غير مفعل' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusFilter(tab.id as any)}
+              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                statusFilter === tab.id ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExportExcel(displayedCourses, statusFilter !== 'all' ? statusFilter : '')}
+            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل الفلتر ({displayedCourses.length})</span>
           </button>
         </div>
       </div>
@@ -307,13 +391,15 @@ export const CoursesModule: React.FC = () => {
                 >
                   <Edit2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                 </button>
-                <button
-                  onClick={() => setDeletingCourseId(course.id)}
-                  className="p-1 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                  title="حذف"
-                >
-                  <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-                </button>
+                {canPermanentlyDelete && (
+                  <button
+                    onClick={() => setDeletingCourseId(course.id)}
+                    className="p-1 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                    title="حذف نهائي (مدير النظام الأقصى)"
+                  >
+                    <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -448,11 +534,11 @@ export const CoursesModule: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Trial Booking Modal for Courses */}
+      {/* Quick Trial Booking Modal — Balanced Compact Square Responsive Modal */}
       {isQuickTrialOpen && trialCourse && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between border-b pb-3">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-100 bg-slate-50/90 shrink-0">
               <div>
                 <div className="flex items-center gap-1.5 text-emerald-700 font-extrabold text-xs">
                   <Sparkles className="w-4 h-4" />
@@ -462,13 +548,13 @@ export const CoursesModule: React.FC = () => {
                   {trialCourse.titleAr}
                 </h3>
               </div>
-              <button type="button" onClick={() => setIsQuickTrialOpen(false)} className="text-slate-400 hover:text-slate-800">
+              <button type="button" onClick={() => setIsQuickTrialOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 rounded-xl">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {trialSuccessMsg ? (
-              <div className="space-y-4 py-2">
+              <div className="p-5 space-y-4">
                 <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center space-y-2">
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
                   <p className="text-xs font-bold text-emerald-900">{trialSuccessMsg}</p>
@@ -504,81 +590,93 @@ export const CoursesModule: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleSaveQuickTrial} className="space-y-3.5 text-xs">
-                <div className="bg-emerald-50/70 p-2.5 rounded-xl border border-emerald-200 text-emerald-900 font-bold flex items-center justify-between">
-                  <span>القسم التابع: <strong>أكاديمية ذاكرلي (الكورسات)</strong></span>
-                  <span className="text-[10px] bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded-md font-mono">{trialCourse.code}</span>
+              <form onSubmit={handleSaveQuickTrial} className="flex flex-col flex-1 overflow-hidden text-xs">
+                <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3">
+                  <div className="bg-emerald-50/70 p-2.5 rounded-xl border border-emerald-200 text-emerald-900 font-bold flex items-center justify-between">
+                    <span>القسم التابع: <strong>أكاديمية ذاكرلي (الكورسات)</strong></span>
+                    <span className="text-[10px] bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded-md font-mono">{trialCourse.code}</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">اسم الطالب*</label>
+                      <input
+                        type="text"
+                        required
+                        value={trialStudentName}
+                        onChange={(e) => setTrialStudentName(e.target.value)}
+                        placeholder="مثال: يوسف رامي"
+                        className="w-full border border-slate-200 p-2.5 rounded-xl font-medium"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">اسم ولي الأمر</label>
+                      <input
+                        type="text"
+                        value={trialParentName}
+                        onChange={(e) => setTrialParentName(e.target.value)}
+                        placeholder="مثال: رامي عبد العزيز"
+                        className="w-full border border-slate-200 p-2.5 rounded-xl font-medium"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">هاتف ولي الأمر (واتساب)*</label>
+                      <input
+                        type="text"
+                        required
+                        value={trialParentPhone}
+                        onChange={(e) => setTrialParentPhone(e.target.value)}
+                        placeholder="01012345678"
+                        className="w-full border border-slate-200 p-2.5 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">معلم الكورس المخصص</label>
+                      <select
+                        value={trialTeacherId}
+                        onChange={(e) => setTrialTeacherId(e.target.value)}
+                        className="w-full border border-slate-200 p-2.5 rounded-xl font-bold bg-white"
+                      >
+                        {db.teachers.map((t) => (
+                          <option key={t.id} value={t.id}>{t.nameAr}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">تاريخ الحصة</label>
+                      <input
+                        type="date"
+                        value={trialDate}
+                        onChange={(e) => setTrialDate(e.target.value)}
+                        className="w-full border border-slate-200 p-2.5 rounded-xl font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">وقت الحصة</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="time"
+                          value={trialTime}
+                          onChange={(e) => setTrialTime(e.target.value)}
+                          className="flex-1 border border-slate-200 p-2.5 rounded-xl font-mono font-bold bg-white"
+                        />
+                        <span className="px-2.5 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl font-extrabold text-emerald-900 shrink-0">
+                          {formatTime12H(trialTime)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">اسم الطالب*</label>
-                  <input
-                    type="text"
-                    required
-                    value={trialStudentName}
-                    onChange={(e) => setTrialStudentName(e.target.value)}
-                    placeholder="مثال: يوسف رامي"
-                    className="w-full border border-slate-200 p-2.5 rounded-xl font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">اسم ولي الأمر</label>
-                  <input
-                    type="text"
-                    value={trialParentName}
-                    onChange={(e) => setTrialParentName(e.target.value)}
-                    placeholder="مثال: رامي عبد العزيز (اختياري)"
-                    className="w-full border border-slate-200 p-2.5 rounded-xl font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">هاتف ولي الأمر (واتساب)*</label>
-                  <input
-                    type="text"
-                    required
-                    value={trialParentPhone}
-                    onChange={(e) => setTrialParentPhone(e.target.value)}
-                    placeholder="01012345678"
-                    className="w-full border border-slate-200 p-2.5 rounded-xl font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">معلم الكورس المخصص</label>
-                  <select
-                    value={trialTeacherId}
-                    onChange={(e) => setTrialTeacherId(e.target.value)}
-                    className="w-full border border-slate-200 p-2.5 rounded-xl font-bold bg-white"
-                  >
-                    {db.teachers.map((t) => (
-                      <option key={t.id} value={t.id}>{t.nameAr} {t.tenantId === 'tenant-zakirly-courses' ? '(مدرب كورسات)' : ''}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">تاريخ الحصة</label>
-                  <input
-                    type="date"
-                    value={trialDate}
-                    onChange={(e) => setTrialDate(e.target.value)}
-                    className="w-full border border-slate-200 p-2.5 rounded-xl font-mono text-xs"
-                  />
-                </div>
-
-                <div className="pt-1">
-                  <Time12HPicker
-                    value={trialTime}
-                    onChange={setTrialTime}
-                    label="وقت الحصة (توقيت 12 ساعة)"
-                  />
-                </div>
-
-                <div className="pt-3 border-t flex justify-end gap-2 text-xs font-bold">
-                  <button type="button" onClick={() => setIsQuickTrialOpen(false)} className="px-4 py-2 border rounded-xl hover:bg-slate-50">إلغاء</button>
-                  <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md">
+                <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-slate-50/90 flex justify-end gap-2 text-xs font-bold shrink-0">
+                  <button type="button" onClick={() => setIsQuickTrialOpen(false)} className="px-4 py-2 border border-slate-200 bg-white rounded-xl hover:bg-slate-100">إلغاء</button>
+                  <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md font-extrabold">
                     حفظ في شيت الكورسات
                   </button>
                 </div>
@@ -587,6 +685,13 @@ export const CoursesModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        type="courses"
+      />
 
     </div>
   );

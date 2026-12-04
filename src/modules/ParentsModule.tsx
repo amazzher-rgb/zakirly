@@ -23,9 +23,11 @@ import {
   Filter,
 } from 'lucide-react';
 import { exportToExcel } from '../utils/excelExporter';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
 export const ParentsModule: React.FC = () => {
-  const { db, lang, searchQuery, setSearchQuery, currencySymbol, updateDatabaseState, activeTenantId, role } = useApp();
+  const { db, lang, searchQuery, setSearchQuery, currencySymbol, updateDatabaseState, activeTenantId, role, canPermanentlyDelete } = useApp();
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
 
   // View state: 'table' (شيت أولياء الأمور) or 'cards'
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
@@ -166,6 +168,10 @@ export const ParentsModule: React.FC = () => {
   };
 
   const handleDelete = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingParentId(null);
+      return;
+    }
     updateDatabaseState((draft) => {
       const idx = draft.parents.findIndex((p) => p.id === id);
       if (idx !== -1) {
@@ -266,10 +272,20 @@ export const ParentsModule: React.FC = () => {
             </button>
           </div>
 
+          {/* Upload Excel */}
+          <button
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
+            title="رفع شيت أولياء الأمور من Excel"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span>رفع Excel</span>
+          </button>
+
           {/* Export to Excel */}
           <button
             onClick={handleExportExcel}
-            className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
+            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
             title="تصدير شيت أولياء الأمور إلى Excel"
           >
             <Download className="w-4 h-4 text-emerald-600" />
@@ -373,6 +389,24 @@ export const ParentsModule: React.FC = () => {
               <option value="zero_due">مسددين بالكامل</option>
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل الفلتر ({filteredParents.length})</span>
+          </button>
 
           {/* Mobile sub-toggle for cards */}
           {viewMode === 'cards' && (
@@ -556,13 +590,15 @@ export const ParentsModule: React.FC = () => {
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={() => setDeletingParentId(parent.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                            title="حذف ولي الأمر"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canPermanentlyDelete && (
+                            <button
+                              onClick={() => setDeletingParentId(parent.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                              title="حذف نهائي (مدير النظام الأقصى)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -636,13 +672,15 @@ export const ParentsModule: React.FC = () => {
                       >
                         <Edit2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                       </button>
-                      <button
-                        onClick={() => setDeletingParentId(parent.id)}
-                        className="p-1 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                        title="حذف"
-                      >
-                        <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-                      </button>
+                      {canPermanentlyDelete && (
+                        <button
+                          onClick={() => setDeletingParentId(parent.id)}
+                          className="p-1 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                          title="حذف نهائي (مدير النظام الأقصى)"
+                        >
+                          <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -849,6 +887,13 @@ export const ParentsModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        type="parents"
+      />
     </div>
   );
 };

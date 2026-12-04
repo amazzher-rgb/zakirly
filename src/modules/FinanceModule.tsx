@@ -1,16 +1,23 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { PaymentInvoice } from '../types';
-import { Receipt, DollarSign, Plus, Printer, CheckCircle2, AlertCircle, FileText, Download, X, Trash2, Edit2, TrendingUp, BookOpen, User, Clock, Package, ArrowLeftRight } from 'lucide-react';
+import { Receipt, DollarSign, Plus, CheckCircle2, Download, Upload, Search, X, Trash2, TrendingUp, BookOpen, User, Clock, Package } from 'lucide-react';
 import { generatePaymentReceiptPDF, generatePrePaymentNoticePDF } from '../utils/pdfGenerator';
 import { exportToExcel } from '../utils/excelExporter';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 import { CURRENCIES, getCurrencySymbol, getDefaultExchangeRate, calculateInvoiceProfitInEgp } from '../utils/currencyUtils';
 
 export const FinanceModule: React.FC = () => {
-  const { db, lang, processPayment, updateDatabaseState, currencySymbol } = useApp();
+  const { db, lang, activeTenantId, canPermanentlyDelete, processPayment, updateDatabaseState } = useApp();
   const [selectedInvoice, setSelectedInvoice] = useState<PaymentInvoice | null>(null);
   const [payAmount, setPayAmount] = useState<number>(500);
   const [payMethod, setPayMethod] = useState<string>('vodafone_cash');
+
+  // Filter & Import states
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
+  const [currencyFilter, setCurrencyFilter] = useState<string>('all');
+  const [isImportOpen, setIsImportOpen] = useState(false);
 
   // Add Invoice Modal State
   const [isAddInvoiceOpen, setIsAddInvoiceOpen] = useState(false);
@@ -25,6 +32,22 @@ export const FinanceModule: React.FC = () => {
   const [exchangeRate, setExchangeRate] = useState<number>(getDefaultExchangeRate('SAR'));
   const [description, setDescription] = useState('رسوم باقة حصص جديدة - 12 حصة');
   const [deletingInvoiceId, setDeletingInvoiceId] = useState<string | null>(null);
+
+  const filteredInvoices = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (db.invoices || []).filter((inv) => {
+      const matchSearch =
+        !q ||
+        (inv.invoiceNumber || '').toLowerCase().includes(q) ||
+        (inv.studentNameAr || '').toLowerCase().includes(q) ||
+        (inv.parentNameAr || '').toLowerCase().includes(q) ||
+        (inv.teacherNameAr || '').toLowerCase().includes(q) ||
+        (inv.subjectNameAr || '').toLowerCase().includes(q);
+      const matchStatus = statusFilter === 'all' || inv.status === statusFilter;
+      const matchCurrency = currencyFilter === 'all' || (inv.currency || 'EGP') === currencyFilter;
+      return matchSearch && matchStatus && matchCurrency;
+    });
+  }, [db.invoices, search, statusFilter, currencyFilter]);
 
   // Currency change handler
   const handleCurrencyChange = (currCode: string) => {
@@ -81,7 +104,7 @@ export const FinanceModule: React.FC = () => {
 
     const newInvoice: PaymentInvoice = {
       id: `inv-${Date.now()}`,
-      tenantId: 'tenant-zakirly-main',
+      tenantId: activeTenantId,
       invoiceNumber: `INV-${Math.floor(1000 + Math.random() * 9000)}`,
       studentId: st.id,
       studentNameAr: st.nameAr,
@@ -104,29 +127,31 @@ export const FinanceModule: React.FC = () => {
       createdAt: new Date().toISOString().split('T')[0],
     };
 
-    updateDatabaseState((draft) => {
-      draft.invoices.unshift(newInvoice);
-    });
-    fetch('/api/invoices', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newInvoice),
-    }).catch(() => {});
+    updateDatabaseState(
+      (draft) => {
+        draft.invoices.unshift(newInvoice);
+      },
+      { module: 'finance', actionType: 'create', actionAr: `إصدار فاتورة جديدة للطالب ${st.nameAr}` }
+    );
     setIsAddInvoiceOpen(false);
   };
 
   const handleDeleteInvoice = (id: string) => {
-    updateDatabaseState((draft) => {
-      const idx = draft.invoices.findIndex((inv) => inv.id === id);
-      if (idx !== -1) {
-        draft.invoices.splice(idx, 1);
-      }
-    });
+    if (!canPermanentlyDelete) return;
+    updateDatabaseState(
+      (draft) => {
+        const idx = draft.invoices.findIndex((inv) => inv.id === id);
+        if (idx !== -1) {
+          draft.invoices.splice(idx, 1);
+        }
+      },
+      { module: 'finance', actionType: 'delete', actionAr: 'حذف فاتورة نهائياً' }
+    );
     setDeletingInvoiceId(null);
   };
 
-  const handleExport = () => {
-    const data = db.invoices.map((inv) => {
+  const handleExportList = (list: PaymentInvoice[], suffix: string = 'الكل') => {
+    const data = list.map((inv) => {
       const profitData = calculateInvoiceProfitInEgp(inv);
       return {
         'رقم الفاتورة': inv.invoiceNumber,
@@ -148,7 +173,7 @@ export const FinanceModule: React.FC = () => {
         'تاريخ الاستحقاق': inv.dueDate,
       };
     });
-    exportToExcel(data, 'تقرير_الفواتير_والأرباح_بالجنيه_المصري', 'الفواتير');
+    exportToExcel(data, `تقرير_الفواتير_والأرباح_${suffix}`, 'الفواتير');
   };
 
   // KPIs calculated in EGP (Since teacher costs are in EGP and final profit is in EGP)
@@ -188,7 +213,7 @@ export const FinanceModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setIsAddInvoiceOpen(true)}
             className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-2xl text-xs font-black transition-all shadow-md shadow-rose-600/20 flex items-center gap-1.5"
@@ -197,11 +222,18 @@ export const FinanceModule: React.FC = () => {
             <span>إصدار فاتورة جديدة</span>
           </button>
           <button
-            onClick={handleExport}
+            onClick={() => setIsImportOpen(true)}
+            className="px-4 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-2xl text-xs font-bold transition-all border border-blue-200 flex items-center gap-1.5"
+          >
+            <Upload className="w-4 h-4" />
+            <span>{lang === 'ar' ? 'رفع Excel' : 'Upload Excel'}</span>
+          </button>
+          <button
+            onClick={() => handleExportList(db.invoices, 'الكل')}
             className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl text-xs font-bold transition-all border border-slate-200 flex items-center gap-1.5"
           >
             <Download className="w-4 h-4 text-emerald-600" />
-            <span>{lang === 'ar' ? 'تصدير كشف الأرباح (ج.م)' : 'Export Finance'}</span>
+            <span>{lang === 'ar' ? 'تحميل الكشف Excel' : 'Export Finance'}</span>
           </button>
         </div>
       </div>
@@ -249,6 +281,73 @@ export const FinanceModule: React.FC = () => {
         </div>
       </div>
 
+      {/* Internal Search & Status / Currency Filters with Upload/Download */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="بحث برقم الفاتورة أو اسم الطالب أو المعلم..."
+              className="w-full ps-9 pe-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-500"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-[11px] font-bold">
+            {(
+              [
+                { id: 'all', label: 'الكل' },
+                { id: 'paid', label: 'مسددة' },
+                { id: 'partial', label: 'جزئية' },
+                { id: 'unpaid', label: 'غير مسددة' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                  statusFilter === tab.id ? 'bg-white text-rose-700 shadow-sm font-black' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={currencyFilter}
+            onChange={(e) => setCurrencyFilter(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700"
+          >
+            <option value="all">كل العملات</option>
+            {CURRENCIES.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.nameAr}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsImportOpen(true)}
+            className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-[11px] font-bold flex items-center gap-1.5"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>رفع للفلتر</span>
+          </button>
+          <button
+            onClick={() => handleExportList(filteredInvoices, `الفلتر_${statusFilter}_${currencyFilter}`)}
+            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>تحميل الفلتر ({filteredInvoices.length})</span>
+          </button>
+        </div>
+      </div>
+
       {/* Invoices Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
@@ -256,7 +355,7 @@ export const FinanceModule: React.FC = () => {
             <Receipt className="w-5 h-5 text-rose-600" />
             <h3 className="font-black text-slate-900 text-sm">جدول الفواتير والتحصيل بالعملة والربح الصافي بالجنيه المصري</h3>
           </div>
-          <span className="text-xs font-bold text-slate-500">عدد الفواتير: ({db.invoices.length})</span>
+          <span className="text-xs font-bold text-slate-500">المعروض: ({filteredInvoices.length}) / إجمالي ({db.invoices.length})</span>
         </div>
 
         <div className="overflow-x-auto">
@@ -273,7 +372,7 @@ export const FinanceModule: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-800 font-medium">
-              {db.invoices.map((inv) => {
+              {filteredInvoices.map((inv) => {
                 const profitData = calculateInvoiceProfitInEgp(inv);
                 const symbol = getCurrencySymbol(inv.currency);
 
@@ -408,13 +507,15 @@ export const FinanceModule: React.FC = () => {
                           </button>
                         )}
 
-                        <button
-                          onClick={() => setDeletingInvoiceId(inv.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                          title="حذف الفاتورة"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canPermanentlyDelete && (
+                          <button
+                            onClick={() => setDeletingInvoiceId(inv.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                            title="حذف الفاتورة نهائياً (للمدير الأقصى فقط)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -641,18 +742,26 @@ export const FinanceModule: React.FC = () => {
       )}
 
       {/* Delete Invoice Modal */}
-      {deletingInvoiceId && (
+      {deletingInvoiceId && canPermanentlyDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
             <h3 className="text-base font-black text-slate-900 mb-2 font-serif">تأكيد حذف الفاتورة</h3>
             <p className="text-xs text-slate-600 mb-6">هل أنت متأكد من حذف الفاتورة نهائياً؟</p>
             <div className="flex items-center justify-end gap-3">
               <button onClick={() => setDeletingInvoiceId(null)} className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl">إلغاء</button>
-              <button onClick={() => handleDeleteInvoice(deletingInvoiceId)} className="px-4 py-2 text-xs font-black bg-rose-600 text-white rounded-xl">حذف</button>
+              <button onClick={() => handleDeleteInvoice(deletingInvoiceId)} className="px-4 py-2 text-xs font-black bg-rose-600 text-white rounded-xl">حذف نهائي</button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        type="invoices"
+        titleAr="استيراد الفواتير والتحصيل المالي من Excel"
+      />
 
     </div>
   );

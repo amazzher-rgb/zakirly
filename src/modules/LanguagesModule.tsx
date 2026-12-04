@@ -14,12 +14,17 @@ import {
   Users,
   Award,
   Filter,
+  FileSpreadsheet,
+  Download,
 } from 'lucide-react';
+import { exportToExcel } from '../utils/excelExporter';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
 export const LanguagesModule: React.FC = () => {
-  const { db, lang, role, searchQuery, currencySymbol, activeTenantId, updateDatabaseState } = useApp();
+  const { db, lang, role, searchQuery, currencySymbol, activeTenantId, updateDatabaseState, canPermanentlyDelete } = useApp();
   const [localSearch, setLocalSearch] = useState('');
   const [filterLevel, setFilterLevel] = useState<string>('all');
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
   
   // Modal State for Add / Edit
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -138,6 +143,10 @@ export const LanguagesModule: React.FC = () => {
   };
 
   const handleDeleteCourse = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingCourseId(null);
+      return;
+    }
     updateDatabaseState((draft) => {
       const idx = draft.courseSubjects.findIndex((c) => c.id === id);
       if (idx !== -1) {
@@ -145,6 +154,20 @@ export const LanguagesModule: React.FC = () => {
       }
     });
     setDeletingCourseId(null);
+  };
+
+  const handleExportExcel = (targetList = languageCourses, suffix = '') => {
+    const data = targetList.map((c) => ({
+      'الكود': c.code,
+      'اسم المسار (عربي)': c.titleAr,
+      'الاسم بالإنجليزية': c.titleEn || '',
+      'المستوى': c.level,
+      'المدة (دقيقة)': c.suggestedDurationMinutes,
+      'سعر الحصة': c.pricePerSession,
+      'الحالة': c.status === 'active' ? 'مفعل' : 'غير مفعل',
+      'الوصف': c.descriptionAr || '',
+    }));
+    exportToExcel(data, suffix ? `مسارات_اللغات_${suffix}` : 'مسارات_اللغات_والقرآن', 'اللغات');
   };
 
   return (
@@ -166,15 +189,35 @@ export const LanguagesModule: React.FC = () => {
             </p>
           </div>
 
-          {(role === 'super_admin' || role === 'director_courses' || role === 'director_curriculum' || role === 'supervisor' || role === 'supervisor_courses' || role === 'supervisor_curriculum') && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handleOpenAdd}
-              className="flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black px-4 py-2.5 rounded-xl text-xs shadow-lg shadow-amber-500/25 transition-all hover:scale-105"
+              type="button"
+              onClick={() => setIsExcelImportOpen(true)}
+              className="flex items-center gap-1.5 bg-white/15 hover:bg-white/25 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs border border-white/20"
             >
-              <Plus className="w-4 h-4" />
-              <span>إضافة مسار لغوي جديد</span>
+              <FileSpreadsheet className="w-4 h-4 text-emerald-300" />
+              <span>رفع Excel</span>
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => handleExportExcel(languageCourses)}
+              className="flex items-center gap-1.5 bg-white/15 hover:bg-white/25 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs border border-white/20"
+            >
+              <Download className="w-4 h-4 text-sky-300" />
+              <span>تحميل Excel</span>
+            </button>
+
+            {(role === 'super_admin' || role === 'director_courses' || role === 'director_curriculum' || role === 'supervisor' || role === 'supervisor_courses' || role === 'supervisor_curriculum') && (
+              <button
+                onClick={handleOpenAdd}
+                className="flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black px-4 py-2.5 rounded-xl text-xs shadow-lg shadow-amber-500/25 transition-all hover:scale-105"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة مسار لغوي جديد</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -234,7 +277,7 @@ export const LanguagesModule: React.FC = () => {
           />
         </div>
 
-        <div className="flex items-center gap-2 w-full md:w-auto">
+        <div className="flex items-center gap-2 w-full md:w-auto flex-wrap">
           <Filter className="w-4 h-4 text-slate-400" />
           <select
             value={filterLevel}
@@ -247,6 +290,24 @@ export const LanguagesModule: React.FC = () => {
             <option value="B1">مستوى B1 / فوق المتوسط</option>
             <option value="Advanced">متقدم Advanced</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportExcel(languageCourses, filterLevel !== 'all' ? filterLevel : '')}
+            className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل الفلتر ({languageCourses.length})</span>
+          </button>
         </div>
       </div>
 
@@ -283,13 +344,15 @@ export const LanguagesModule: React.FC = () => {
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        onClick={() => setDeletingCourseId(course.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                        title="حذف"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canPermanentlyDelete && (
+                        <button
+                          onClick={() => setDeletingCourseId(course.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          title="حذف نهائي (مدير النظام الأقصى)"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -495,6 +558,13 @@ export const LanguagesModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        type="courses"
+      />
     </div>
   );
 };

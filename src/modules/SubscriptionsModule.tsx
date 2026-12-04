@@ -1,15 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { PackageSubscription } from '../types';
-import { Repeat, AlertTriangle, CheckCircle2, Sparkles, Plus, RefreshCw, X, Trash2, FileText, Printer, Calculator, Download, LayoutGrid, List } from 'lucide-react';
+import { Repeat, AlertTriangle, CheckCircle2, Sparkles, Plus, RefreshCw, X, Trash2, FileText, Printer, Calculator, Download, LayoutGrid, List, FileSpreadsheet, Search } from 'lucide-react';
 import { CURRENCIES, getCurrencySymbol } from '../utils/currencyUtils';
 import { generatePaymentReceiptPDF, generatePrePaymentNoticePDF } from '../utils/pdfGenerator';
 import { PaymentInvoice } from '../types';
+import { exportToExcel } from '../utils/excelExporter';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
 export const SubscriptionsModule: React.FC = () => {
-  const { db, lang, processPayment, currencySymbol, activeTenantId, updateDatabaseState } = useApp();
+  const { db, lang, processPayment, currencySymbol, activeTenantId, updateDatabaseState, canPermanentlyDelete } = useApp();
   const [selectedSub, setSelectedSub] = useState<PackageSubscription | null>(null);
   const [mobileViewMode, setMobileViewMode] = useState<'grid' | 'list'>('grid');
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'low' | 'negative'>('all');
 
   // Quick Renew Modal options
   const [renewSessions, setRenewSessions] = useState<number>(20);
@@ -42,7 +47,7 @@ export const SubscriptionsModule: React.FC = () => {
 
     const newSub: PackageSubscription = {
       id: `sub-${Date.now()}`,
-      tenantId: 'tenant-zakirly-main',
+      tenantId: activeTenantId,
       studentId: student.id,
       studentNameAr: student.nameAr,
       courseId: course.id,
@@ -69,6 +74,10 @@ export const SubscriptionsModule: React.FC = () => {
   };
 
   const handleDeleteSub = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingSubId(null);
+      return;
+    }
     updateDatabaseState((draft) => {
       const idx = draft.subscriptions.findIndex((s) => s.id === id);
       if (idx !== -1) {
@@ -76,6 +85,36 @@ export const SubscriptionsModule: React.FC = () => {
       }
     });
     setDeletingSubId(null);
+  };
+
+  const filteredSubs = db.subscriptions.filter((sub) => {
+    const q = searchTerm.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (sub.studentNameAr || '').toLowerCase().includes(q) ||
+      (sub.courseTitleAr || '').toLowerCase().includes(q);
+    const matchesStatus =
+      statusFilter === 'all' ||
+      (statusFilter === 'negative' && sub.remainingSessions < 0) ||
+      (statusFilter === 'low' && sub.remainingSessions >= 0 && sub.remainingSessions <= 2) ||
+      (statusFilter === 'active' && sub.remainingSessions > 2);
+    return matchesSearch && matchesStatus;
+  });
+
+  const handleExportExcel = (targetList = filteredSubs, suffix = '') => {
+    const data = targetList.map((s) => ({
+      'اسم الطالب': s.studentNameAr,
+      'المادة / الكورس': s.courseTitleAr,
+      'إجمالي الحصص': s.totalSessions,
+      'الحصص المتبقية': s.remainingSessions,
+      'السعر': s.price,
+      'المسدد': s.paidAmount,
+      'العملة': s.currency || 'SAR',
+      'تاريخ البدء': s.startDate,
+      'تاريخ الانتهاء': s.endDate,
+      'الحالة': s.remainingSessions < 0 ? 'بالسالب' : s.remainingSessions <= 2 ? 'يلزم التجديد' : 'نشط',
+    }));
+    exportToExcel(data, suffix ? `باقات_الحصص_${suffix}` : 'باقات_الحصص_والاشتراكات', 'الاشتراكات');
   };
 
   return (
@@ -129,11 +168,84 @@ export const SubscriptionsModule: React.FC = () => {
           </div>
 
           <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span>رفع Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportExcel(db.subscriptions)}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4 text-blue-600" />
+            <span>تحميل Excel</span>
+          </button>
+
+          <button
             onClick={() => setIsAddSubOpen(true)}
             className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
             <span>اشتراك باقة جديدة</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Internal Search & Status Filter Bar with Upload & Download */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 text-xs">
+        <div className="flex flex-1 items-center gap-2 flex-wrap">
+          <div className="relative flex-1 min-w-[180px]">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="بحث باسم الطالب أو الباقة..."
+              className="w-full bg-slate-50 border border-slate-200 ps-9 pe-3 py-2 rounded-xl text-xs"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {[
+              { id: 'all', label: `الكل (${db.subscriptions.length})` },
+              { id: 'active', label: 'نشط' },
+              { id: 'low', label: 'يلزم التجديد' },
+              { id: 'negative', label: 'بالسالب' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id as any)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                  statusFilter === tab.id ? 'bg-amber-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExportExcel(filteredSubs, statusFilter !== 'all' ? statusFilter : '')}
+            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل الفلتر ({filteredSubs.length})</span>
           </button>
         </div>
       </div>
@@ -144,7 +256,7 @@ export const SubscriptionsModule: React.FC = () => {
           ? 'grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4'
           : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'
       }>
-        {db.subscriptions.map((sub) => {
+        {filteredSubs.map((sub) => {
           const isNegative = sub.remainingSessions < 0;
           const isLow = sub.remainingSessions <= 2;
           return (
@@ -178,13 +290,15 @@ export const SubscriptionsModule: React.FC = () => {
                       {isNegative ? `بالسالب (${sub.remainingSessions})` : isLow ? 'يلزم التجديد' : 'نشط'}
                     </span>
 
-                    <button
-                      onClick={() => setDeletingSubId(sub.id)}
-                      className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                      title="حذف الباقة"
-                    >
-                      <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-                    </button>
+                    {canPermanentlyDelete && (
+                      <button
+                        onClick={() => setDeletingSubId(sub.id)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                        title="حذف الباقة نهائياً (مدير النظام الأقصى)"
+                      >
+                        <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -220,7 +334,7 @@ export const SubscriptionsModule: React.FC = () => {
                       const student = db.students.find((s) => s.id === sub.studentId);
                       const inv: PaymentInvoice = {
                         id: `inv-${sub.id}`,
-                        tenantId: sub.tenantId || 'tenant-zakirly-main',
+                        tenantId: sub.tenantId || activeTenantId,
                         invoiceNumber: `INV-${sub.id.slice(-6).toUpperCase()}`,
                         studentId: sub.studentId,
                         studentNameAr: sub.studentNameAr,
@@ -252,7 +366,7 @@ export const SubscriptionsModule: React.FC = () => {
                       const student = db.students.find((s) => s.id === sub.studentId);
                       const inv: PaymentInvoice = {
                         id: `inv-${sub.id}`,
-                        tenantId: sub.tenantId || 'tenant-zakirly-main',
+                        tenantId: sub.tenantId || activeTenantId,
                         invoiceNumber: `INV-${sub.id.slice(-6).toUpperCase()}`,
                         receiptNumber: `REC-${sub.id.slice(-6).toUpperCase()}`,
                         studentId: sub.studentId,
@@ -599,6 +713,13 @@ export const SubscriptionsModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        type="subscriptions"
+      />
 
     </div>
   );

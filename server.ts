@@ -400,10 +400,19 @@ async function startServer() {
     }
 
     const todayDate = new Date().toISOString().split('T')[0];
+    const effectiveStatus = attendanceStatus || 'present';
+    const studentDeducts = effectiveStatus === 'present' || effectiveStatus === 'late' || effectiveStatus === 'absent_unexcused';
+    const teacherWeight =
+      effectiveStatus === 'present' || effectiveStatus === 'late'
+        ? 1
+        : effectiveStatus === 'absent_unexcused'
+          ? 0.5
+          : 0;
 
-    session.status = 'completed';
+    session.status = effectiveStatus === 'absent_excused' || effectiveStatus === 'absent_unexcused' ? 'absent_student' : 'completed';
     session.completedAt = new Date().toISOString();
     session.lastCompletedDate = todayDate;
+    session.lastConfirmationDate = todayDate;
     if (notes) session.notes = notes;
 
     const normArabic = (name?: string | null) => {
@@ -458,61 +467,61 @@ async function startServer() {
       db.students.unshift(student);
     }
 
-    let remainingSessionsAfter = 0;
+    let remainingSessionsAfter = student ? student.remainingSessions : 0;
     if (student) {
       session.studentId = student.id;
       session.studentNameAr = student.nameAr;
 
-      // Deduct 1 session from student - CAN GO NEGATIVE if unrenewed!
-      const currentRem = typeof student.remainingSessions === 'number' ? student.remainingSessions : 0;
-      student.remainingSessions = currentRem - 1;
-      student.totalSessionsCompleted = (student.totalSessionsCompleted || 0) + 1;
-      remainingSessionsAfter = student.remainingSessions;
-      if (student.remainingSessions <= 0) {
-        student.status = 'pending_renewal';
-      }
-
-      // Check subscription
-      let sub = db.subscriptions.find((sb) => sb.studentId === student!.id || sb.id === student!.packageId);
-      if (!sub) {
-        sub = {
-          id: student.packageId || `sub-${Date.now()}`,
-          tenantId: session.tenantId || student.tenantId,
-          studentId: student.id,
-          studentNameAr: student.nameAr,
-          courseId: session.courseId || 'cs-101',
-          courseTitleAr: session.subjectNameAr || 'مادة تعليمية',
-          totalSessions: Math.max(1, student.totalSessionsCompleted || 1),
-          remainingSessions: student.remainingSessions,
-          status: 'pending_renewal',
-          startDate: todayDate,
-          endDate: todayDate,
-          price: 3200,
-          paidAmount: 0,
-          autoRenewal: false,
-        };
-        db.subscriptions.unshift(sub);
-      } else {
-        const currentSubRem = typeof sub.remainingSessions === 'number' ? sub.remainingSessions : 0;
-        sub.remainingSessions = currentSubRem - 1;
-        if (sub.remainingSessions <= 2) {
-          sub.status = 'pending_renewal';
+      if (studentDeducts) {
+        const currentRem = typeof student.remainingSessions === 'number' ? student.remainingSessions : 0;
+        student.remainingSessions = currentRem - 1;
+        student.totalSessionsCompleted = (student.totalSessionsCompleted || 0) + 1;
+        remainingSessionsAfter = student.remainingSessions;
+        if (student.remainingSessions <= 0) {
           student.status = 'pending_renewal';
+        }
 
-          const notif: SystemNotification = {
-            id: `ntf-${Date.now()}`,
-            tenantId: session.tenantId,
-            targetRole: 'administrative_director',
-            titleAr: `تنبيه تجديد باقة: ${student.nameAr}`,
-            titleEn: `Package Renewal Alert: ${student.nameEn}`,
-            messageAr: `المتبقي ${sub.remainingSessions} حصص فقط للطالب ${student.nameAr} في باقة ${sub.courseTitleAr} ${sub.remainingSessions < 0 ? '(بالسالب - يستلزم التجديد الفوري)' : ''}.`,
-            messageEn: `Only ${sub.remainingSessions} sessions left for ${student.nameEn}.`,
-            type: 'warning',
-            read: false,
-            createdAt: new Date().toISOString(),
-            linkModule: 'subscriptions',
+        let sub = db.subscriptions.find((sb) => sb.studentId === student!.id || sb.id === student!.packageId);
+        if (!sub) {
+          sub = {
+            id: student.packageId || `sub-${Date.now()}`,
+            tenantId: session.tenantId || student.tenantId,
+            studentId: student.id,
+            studentNameAr: student.nameAr,
+            courseId: session.courseId || 'cs-101',
+            courseTitleAr: session.subjectNameAr || 'مادة تعليمية',
+            totalSessions: Math.max(1, student.totalSessionsCompleted || 1),
+            remainingSessions: student.remainingSessions,
+            status: 'pending_renewal',
+            startDate: todayDate,
+            endDate: todayDate,
+            price: 3200,
+            paidAmount: 0,
+            autoRenewal: false,
           };
-          db.notifications.unshift(notif);
+          db.subscriptions.unshift(sub);
+        } else {
+          const currentSubRem = typeof sub.remainingSessions === 'number' ? sub.remainingSessions : 0;
+          sub.remainingSessions = currentSubRem - 1;
+          if (sub.remainingSessions <= 2) {
+            sub.status = 'pending_renewal';
+            student.status = 'pending_renewal';
+
+            const notif: SystemNotification = {
+              id: `ntf-${Date.now()}`,
+              tenantId: session.tenantId,
+              targetRole: 'administrative_director',
+              titleAr: `تنبيه تجديد باقة: ${student.nameAr}`,
+              titleEn: `Package Renewal Alert: ${student.nameEn}`,
+              messageAr: `المتبقي ${sub.remainingSessions} حصص فقط للطالب ${student.nameAr} في باقة ${sub.courseTitleAr} ${sub.remainingSessions < 0 ? '(بالسالب - يستلزم التجديد الفوري)' : ''}.`,
+              messageEn: `Only ${sub.remainingSessions} sessions left for ${student.nameEn}.`,
+              type: 'warning',
+              read: false,
+              createdAt: new Date().toISOString(),
+              linkModule: 'subscriptions',
+            };
+            db.notifications.unshift(notif);
+          }
         }
       }
     }
@@ -547,8 +556,10 @@ async function startServer() {
     if (teacher) {
       session.teacherId = teacher.id;
       session.teacherNameAr = teacher.nameAr;
-      teacher.completedSessionsCount = (teacher.completedSessionsCount || 0) + 1;
-      teacher.totalEarned = (teacher.totalEarned || 0) + (teacher.perSessionRate || 250);
+      if (teacherWeight > 0) {
+        teacher.completedSessionsCount = Math.round(((teacher.completedSessionsCount || 0) + teacherWeight) * 100) / 100;
+        teacher.totalEarned = Math.round(((teacher.totalEarned || 0) + (teacher.perSessionRate || 250) * teacherWeight) * 100) / 100;
+      }
     }
 
     // 3. Record in Attendance Sheet (date as YYYY-MM-DD so cycle & sheet detect it)
@@ -560,9 +571,12 @@ async function startServer() {
       studentNameAr: student ? student.nameAr : session.studentNameAr,
       teacherId: teacher ? teacher.id : session.teacherId,
       teacherNameAr: teacher ? teacher.nameAr : (session.teacherNameAr || 'المعلم'),
-      date: todayDate, // Real calendar date YYYY-MM-DD
-      status: attendanceStatus || 'present',
-      notes: notes || `تم إكمال الحصة (${session.subjectNameAr || 'مادة دراسية'}) وتسجيل الحضور آلياً`,
+      subjectNameAr: session.subjectNameAr || 'مادة دراسية',
+      date: todayDate,
+      status: effectiveStatus,
+      teacherSessionWeight: teacherWeight,
+      studentDeducted: studentDeducts,
+      notes: notes || `تم تسجيل حالة الحصة (${session.subjectNameAr || 'مادة دراسية'}) آلياً`,
       loggedBy: performedBy || 'المشرف الأكاديمي',
       timestamp: new Date().toISOString(),
     };
@@ -574,10 +588,11 @@ async function startServer() {
       tenantId: session.tenantId,
       userName: performedBy || 'المشرف الأكاديمي',
       userRole: 'academic_director',
-      actionAr: 'إكمال حصة دراسية وتسجيل الحضور واحتساب الأجر',
+      actionType: 'workflow',
+      actionAr: 'تسجيل حالة حصة دراسية وسجل الحضور',
       actionEn: 'Completed Session & Recorded Attendance',
       module: 'sessions',
-      details: `تم إكمال الحصة [${session.code}] للطالب ${session.studentNameAr} (المتبقي: ${remainingSessionsAfter} حصة)، واحتساب الحصة للمعلم ${session.teacherNameAr}.`,
+      details: `تم تسجيل حالة [${effectiveStatus}] للحصة [${session.code}] للطالب ${session.studentNameAr} (المتبقي: ${remainingSessionsAfter} حصة)، وزن المعلم: ${teacherWeight}.`,
       timestamp: new Date().toISOString(),
       ip: '127.0.0.1',
     };
@@ -597,7 +612,7 @@ async function startServer() {
 
     res.json({
       success: true,
-      message: `تم إكمال الحصة بنجاح! تم احتساب الحصة للمعلم (${session.teacherNameAr}) وخصم حصة من رصيد الطالب (${session.studentNameAr}) (المتبقي: ${remainingSessionsAfter} حصة).`,
+      message: `تم تسجيل الحصة بنجاح! (الطالب: ${session.studentNameAr} - المتبقي: ${remainingSessionsAfter} حصة | المعلم: ${teacherWeight} حصة).`,
       session,
       student,
       teacher,

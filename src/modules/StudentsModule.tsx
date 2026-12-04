@@ -26,15 +26,17 @@ import {
   LayoutGrid,
   List,
   FileSpreadsheet,
+  Globe,
 } from 'lucide-react';
 import { exportToExcel } from '../utils/excelExporter';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import { CompletedSessionsDetailsModal } from '../components/CompletedSessionsDetailsModal';
 import { getStudentCompletedSessions } from '../utils/accountingUtils';
 import { CURRENCIES, getCurrencySymbol } from '../utils/currencyUtils';
+import { STUDENT_COUNTRIES, findStudentCountry } from '../utils/timeUtils';
 
 export const StudentsModule: React.FC = () => {
-  const { db, lang, createStudent, updateDatabaseState, searchQuery, setSearchQuery, setActiveModule, activeTenantId, currencySymbol, activeCycle } = useApp();
+  const { db, lang, createStudent, updateDatabaseState, searchQuery, setSearchQuery, setActiveModule, activeTenantId, currencySymbol, activeCycle, canPermanentlyDelete } = useApp();
   const [gradeFilter, setGradeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [mobileViewMode, setMobileViewMode] = useState<'grid' | 'list'>('grid');
@@ -55,6 +57,7 @@ export const StudentsModule: React.FC = () => {
   const [remainingSessions, setRemainingSessions] = useState(12);
   const [balance, setBalance] = useState(0);
   const [studentCurrency, setStudentCurrency] = useState('EGP');
+  const [country, setCountry] = useState('السعودية');
   const [status, setStatus] = useState<'active' | 'inactive' | 'trial' | 'pending_renewal'>('active');
 
   // Teacher and Subject State
@@ -67,6 +70,7 @@ export const StudentsModule: React.FC = () => {
       s.nameAr.toLowerCase().includes(searchQuery.toLowerCase()) ||
       s.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
       s.parentNameAr.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (s.country && s.country.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (s.assignedTeacherNameAr && s.assignedTeacherNameAr.toLowerCase().includes(searchQuery.toLowerCase()));
 
     const matchesGrade = gradeFilter === 'all' || s.grade === gradeFilter;
@@ -84,6 +88,7 @@ export const StudentsModule: React.FC = () => {
     setRemainingSessions(12);
     setBalance(0);
     setStudentCurrency('SAR');
+    setCountry('السعودية');
     setStatus('active');
     setSelectedTeacherIds(db.teachers.length > 0 ? [db.teachers[0].id] : []);
     setSelectedSubjectIds(db.courseSubjects.length > 0 ? [db.courseSubjects[0].id] : []);
@@ -100,6 +105,7 @@ export const StudentsModule: React.FC = () => {
     setRemainingSessions(student.remainingSessions);
     setBalance(student.balance);
     setStudentCurrency((student as any).currency || 'SAR');
+    setCountry(student.country || 'مصر');
     setStatus(student.status);
     setSelectedTeacherIds(student.assignedTeacherId ? [student.assignedTeacherId] : []);
     setSelectedSubjectIds(student.enrolledCourseIds || []);
@@ -140,6 +146,8 @@ export const StudentsModule: React.FC = () => {
     const subjectTitles = selectedSubjects.map((s) => s?.titleAr).filter(Boolean);
     const packageNameAr = subjectTitles.length > 0 ? subjectTitles.join(' + ') : `${grade} - باقة الحصص الشاملة`;
 
+    const countryMeta = findStudentCountry(country);
+
     const studentData = {
       tenantId: activeTenantId,
       nameAr: nameAr.trim(),
@@ -149,6 +157,8 @@ export const StudentsModule: React.FC = () => {
       remainingSessions: Number(remainingSessions) || 12,
       balance: Number(balance) || 0,
       currency: studentCurrency,
+      country: countryMeta.nameAr,
+      timezoneOffset: countryMeta.fallbackOffsetFromEgypt,
       status,
       assignedTeacherId: primaryTeacherId,
       assignedTeacherNameAr,
@@ -173,11 +183,6 @@ export const StudentsModule: React.FC = () => {
           };
         }
       });
-      fetch(`/api/students/${editingStudent.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(studentData),
-      }).catch(() => {});
     } else {
       await createStudent(studentData);
     }
@@ -187,6 +192,10 @@ export const StudentsModule: React.FC = () => {
   };
 
   const handleDeleteStudent = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingStudentId(null);
+      return;
+    }
     updateDatabaseState((draft) => {
       const idx = draft.students.findIndex((s) => s.id === id);
       if (idx !== -1) {
@@ -194,7 +203,6 @@ export const StudentsModule: React.FC = () => {
       }
       draft.subscriptions = (draft.subscriptions || []).filter((sub) => sub.studentId !== id);
       draft.sessions = (draft.sessions || []).filter((ses) => ses.studentId !== id);
-      draft.attendance = (draft.attendance || []).filter((att) => att.studentId !== id);
       draft.invoices = (draft.invoices || []).filter((inv) => inv.studentId !== id);
       if (Array.isArray(draft.parents)) {
         draft.parents.forEach((p) => {
@@ -208,18 +216,23 @@ export const StudentsModule: React.FC = () => {
     if (selectedStudent?.id === id) setSelectedStudent(null);
   };
 
-  const handleExport = () => {
-    const exportData = filteredStudents.map((s) => ({
+  const handleExport = (targetList: Student[] = filteredStudents, suffix = '') => {
+    const exportData = targetList.map((s) => ({
       'كود الطالب': s.code,
       'اسم الطالب': s.nameAr,
+      'الدولة / التوقيت': s.country || 'مصر',
       'الصف الدراسي': s.grade,
+      'المعلم المسؤول': s.assignedTeacherNameAr || 'غير محدد',
       'ولي الأمر': s.parentNameAr,
       'الهاتف': s.phone,
       'الحصص المتبقية': s.remainingSessions,
-      'الحالة': s.status,
+      'الحالة': s.status === 'active' ? 'نشط' : s.status === 'pending_renewal' ? 'يتطلب التجديد' : s.status === 'trial' ? 'تجريبي' : 'متوقف',
       'الرصيد المالي': s.balance,
     }));
-    exportToExcel(exportData, 'قائمة_الطلاب_أكاديمية_ذاكر_لي', 'الطلاب');
+    const fileName = suffix
+      ? `قائمة_الطلاب_${suffix}_أكاديمية_ذاكر_لي`
+      : 'قائمة_الطلاب_أكاديمية_ذاكر_لي';
+    exportToExcel(exportData, fileName, 'الطلاب');
   };
 
   return (
@@ -251,7 +264,7 @@ export const StudentsModule: React.FC = () => {
             <span>{lang === 'ar' ? 'رفع شيت Excel' : 'Import Excel'}</span>
           </button>
           <button
-            onClick={handleExport}
+            onClick={() => handleExport(db.students)}
             className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all border border-slate-200 flex items-center gap-1.5"
           >
             <Download className="w-4 h-4 text-emerald-600" />
@@ -281,7 +294,7 @@ export const StudentsModule: React.FC = () => {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 w-full md:w-auto">
+        <div className="flex items-center justify-between gap-2 w-full md:w-auto flex-wrap">
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -293,6 +306,26 @@ export const StudentsModule: React.FC = () => {
             <option value="trial">{lang === 'ar' ? 'تجريبي' : 'Trial'}</option>
             <option value="inactive">{lang === 'ar' ? 'متوقف' : 'Inactive'}</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setIsExcelImportOpen(true)}
+            className="px-2.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+            title="رفع بيانات طلاب من Excel"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>رفع</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExport(filteredStudents, statusFilter !== 'all' ? statusFilter : 'مفلتر')}
+            className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+            title="تحميل نتائج الفلتر الحالي كملف Excel"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600" />
+            <span>تحميل الفلتر ({filteredStudents.length})</span>
+          </button>
 
           {/* Mobile View Toggle: 2 Columns Side by Side vs 1 Column */}
           <div className="flex md:hidden items-center bg-slate-100 p-1 rounded-xl shrink-0 border border-slate-200">
@@ -587,13 +620,15 @@ export const StudentsModule: React.FC = () => {
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
 
-                    <button
-                      onClick={() => setDeletingStudentId(student.id)}
-                      className="p-2 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 rounded-xl transition-all"
-                      title="حذف"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {canPermanentlyDelete && (
+                      <button
+                        onClick={() => setDeletingStudentId(student.id)}
+                        className="p-2 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 rounded-xl transition-all"
+                        title="حذف نهائي (مدير النظام الأقصى فقط)"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -637,7 +672,15 @@ export const StudentsModule: React.FC = () => {
                           </div>
                           <div>
                             <div className="font-extrabold text-slate-900">{student.nameAr}</div>
-                            <div className="text-[10px] text-slate-400 font-mono">{student.code}</div>
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
+                              <span>{student.code}</span>
+                              {student.country && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 bg-sky-50 text-sky-700 border border-sky-200 rounded font-sans font-bold">
+                                  <Globe className="w-2.5 h-2.5" />
+                                  {student.country}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -757,13 +800,15 @@ export const StudentsModule: React.FC = () => {
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={() => setDeletingStudentId(student.id)}
-                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                            title="حذف الطالب"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canPermanentlyDelete && (
+                            <button
+                              onClick={() => setDeletingStudentId(student.id)}
+                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                              title="حذف الطالب نهائياً (مدير النظام الأقصى)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -811,8 +856,12 @@ export const StudentsModule: React.FC = () => {
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl space-y-1">
-                <span className="text-slate-500 text-[10px]">الهاتف:</span>
+                <span className="text-slate-500 text-[10px]">الهاتف والدولة:</span>
                 <div className="font-bold font-mono text-slate-900">{selectedStudent.phone}</div>
+                <div className="text-[10px] font-bold text-sky-700 flex items-center gap-1">
+                  <Globe className="w-3 h-3" />
+                  <span>{selectedStudent.country || 'مصر'}</span>
+                </div>
               </div>
 
               <div className="p-3 bg-purple-50 rounded-xl space-y-1 col-span-2">
@@ -1061,15 +1110,35 @@ export const StudentsModule: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">رقم الهاتف (واتساب)</label>
-                <input
-                  type="text"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+20 100 000 0000"
-                  className="w-full border border-slate-200 p-2.5 rounded-xl font-mono"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">رقم الهاتف (واتساب)</label>
+                  <input
+                    type="text"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+20 100 000 0000"
+                    className="w-full border border-slate-200 p-2.5 rounded-xl font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1 flex items-center gap-1">
+                    <Globe className="w-3.5 h-3.5 text-sky-600" />
+                    <span>دولة الطالب (لحساب التوقيت تلقائياً)</span>
+                  </label>
+                  <select
+                    value={country}
+                    onChange={(e) => setCountry(e.target.value)}
+                    className="w-full border border-slate-200 p-2.5 rounded-xl font-bold bg-sky-50/40 text-slate-800"
+                  >
+                    {STUDENT_COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.nameAr}>
+                        {c.nameAr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

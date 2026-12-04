@@ -1,16 +1,22 @@
-import React, { useState } from 'react';
-import { useApp } from '../context/AppContext';
-import { ROLE_DEFINITIONS } from '../context/AppContext';
-import { ShieldCheck, Check, X, User, Plus, Edit2, Trash2, Key, Eye, EyeOff } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { useApp, ROLE_DEFINITIONS } from '../context/AppContext';
+import { ShieldCheck, Check, X, Plus, Edit2, Trash2, Key, Eye, EyeOff, Download, Upload, Search } from 'lucide-react';
 import { UserRole } from '../types';
+import { exportToExcel } from '../utils/excelExporter';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
 export const UserManagementModule: React.FC = () => {
-  const { lang, db, updateDatabaseState } = useApp();
+  const { lang, db, canPermanentlyDelete, updateDatabaseState } = useApp();
 
   const [isAddUserOpen, setIsAddUserOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [changePasswordUserId, setChangePasswordUserId] = useState<string | null>(null);
+
+  // Filter State
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<string>('all');
 
   // Form State
   const [nameAr, setNameAr] = useState('');
@@ -21,6 +27,40 @@ export const UserManagementModule: React.FC = () => {
   const [newDirectPassword, setNewDirectPassword] = useState('');
 
   const [msg, setMsg] = useState<string | null>(null);
+
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (db.users || []).filter((u) => {
+      const matchSearch =
+        !q ||
+        (u.nameAr || u.name || '').toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q);
+      const matchRole = roleFilter === 'all' || u.role === roleFilter;
+      return matchSearch && matchRole;
+    });
+  }, [db.users, search, roleFilter]);
+
+  const handleExportUsers = (list: typeof db.users, suffix: string = 'الكل') => {
+    const data = list.map((u) => ({
+      'الاسم': u.nameAr || u.name,
+      'البريد الإلكتروني': u.email,
+      'الدور والصلاحية': ROLE_DEFINITIONS[u.role]?.titleAr || u.role,
+      'الحالة': u.status === 'active' ? 'نشط' : 'موقوف',
+      'كلمة المرور': u.password || '******',
+    }));
+    exportToExcel(data, `قائمة_المستخدمين_والصلاحيات_${suffix}`, 'المستخدمين');
+  };
+
+  const handleExportMatrix = () => {
+    const data = permissionsMatrix.map((row) => {
+      const obj: Record<string, string> = { 'الوحدة والوظيفة': row.module };
+      roles.forEach((r) => {
+        obj[ROLE_DEFINITIONS[r].titleAr.split('(')[0]] = (row as any)[r] ? 'مسموح' : 'غير مسموح';
+      });
+      return obj;
+    });
+    exportToExcel(data, 'مصفوفة_صلاحيات_النظام', 'الصلاحيات');
+  };
 
   const permissionsMatrix = [
     {
@@ -223,12 +263,16 @@ export const UserManagementModule: React.FC = () => {
   };
 
   const handleDeleteUser = (id: string) => {
-    updateDatabaseState((draft) => {
-      const idx = draft.users.findIndex((u) => u.id === id);
-      if (idx !== -1) {
-        draft.users.splice(idx, 1);
-      }
-    });
+    if (!canPermanentlyDelete) return;
+    updateDatabaseState(
+      (draft) => {
+        const idx = draft.users.findIndex((u) => u.id === id);
+        if (idx !== -1) {
+          draft.users.splice(idx, 1);
+        }
+      },
+      { module: 'users', actionType: 'delete', actionAr: 'حذف حساب مستخدم نهائياً' }
+    );
     setDeletingUserId(null);
   };
 
@@ -258,28 +302,89 @@ export const UserManagementModule: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            setEditingUserId(null);
-            setNameAr('');
-            setEmail('');
-            setPassword('123456');
-            setRole('director_courses');
-            setIsAddUserOpen(true);
-          }}
-          className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          <span>إضافة موظف / حساب جديد</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => {
+              setEditingUserId(null);
+              setNameAr('');
+              setEmail('');
+              setPassword('123456');
+              setRole('director_courses');
+              setIsAddUserOpen(true);
+            }}
+            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            <span>إضافة موظف / حساب جديد</span>
+          </button>
+          <button
+            onClick={() => setIsImportOpen(true)}
+            className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <Upload className="w-4 h-4" />
+            <span>رفع Excel</span>
+          </button>
+          <button
+            onClick={() => handleExportUsers(db.users, 'الكل')}
+            className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4" />
+            <span>تحميل Excel</span>
+          </button>
+        </div>
       </div>
 
-      {/* Staff Users List */}
+      {/* Staff Users List with Filter Bar & Upload/Download */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-        <h3 className="font-extrabold text-slate-900 text-sm">قائمة حسابات الموظفين والمستخدمين بالحسابات الموحدة</h3>
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <h3 className="font-extrabold text-slate-900 text-sm">
+            قائمة حسابات الموظفين والمستخدمين ({filteredUsers.length} / {db.users.length})
+          </h3>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[180px] flex-1 sm:flex-none">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="بحث بالاسم أو البريد..."
+                className="w-full ps-8 pe-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-purple-500"
+              />
+            </div>
+
+            <select
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+              className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700"
+            >
+              <option value="all">كل الصلاحيات</option>
+              {roles.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_DEFINITIONS[r].titleAr}
+                </option>
+              ))}
+            </select>
+
+            <button
+              onClick={() => setIsImportOpen(true)}
+              className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold flex items-center gap-1"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>رفع للفلتر</span>
+            </button>
+            <button
+              onClick={() => handleExportUsers(filteredUsers, roleFilter)}
+              className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>تحميل الفلتر ({filteredUsers.length})</span>
+            </button>
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {db.users.map((u) => (
+          {filteredUsers.map((u) => (
             <div key={u.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 flex items-center justify-between hover:bg-white transition-all shadow-xs">
               <div>
                 <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
@@ -323,13 +428,15 @@ export const UserManagementModule: React.FC = () => {
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
 
-                <button
-                  onClick={() => setDeletingUserId(u.id)}
-                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                  title="حذف الحساب"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {canPermanentlyDelete && (
+                  <button
+                    onClick={() => setDeletingUserId(u.id)}
+                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                    title="حذف الحساب نهائياً (للمدير الأقصى فقط)"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -338,8 +445,15 @@ export const UserManagementModule: React.FC = () => {
 
       {/* Permissions Matrix */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 font-extrabold text-slate-900 text-sm">
-          مصفوفة صلاحيات النظام الرسمية
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-2">
+          <span className="font-extrabold text-slate-900 text-sm">مصفوفة صلاحيات النظام الرسمية</span>
+          <button
+            onClick={handleExportMatrix}
+            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[11px] font-bold flex items-center gap-1"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-600" />
+            <span>تحميل المصفوفة Excel</span>
+          </button>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-start text-xs">
@@ -507,18 +621,26 @@ export const UserManagementModule: React.FC = () => {
       )}
 
       {/* Delete User Modal */}
-      {deletingUserId && (
+      {deletingUserId && canPermanentlyDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
             <h3 className="text-base font-black text-slate-900 mb-2 font-serif">تأكيد حذف المستخدم</h3>
-            <p className="text-xs text-slate-600 mb-6">هل أنت متأكد من حذف هذا الحساب؟</p>
+            <p className="text-xs text-slate-600 mb-6">هل أنت متأكد من حذف هذا الحساب نهائياً؟</p>
             <div className="flex items-center justify-end gap-3">
               <button onClick={() => setDeletingUserId(null)} className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl">إلغاء</button>
-              <button onClick={() => handleDeleteUser(deletingUserId)} className="px-4 py-2 text-xs font-black bg-rose-600 text-white rounded-xl">حذف</button>
+              <button onClick={() => handleDeleteUser(deletingUserId)} className="px-4 py-2 text-xs font-black bg-rose-600 text-white rounded-xl">حذف نهائي</button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        type="users"
+        titleAr="استيراد حسابات الموظفين والمستخدمين من Excel"
+      />
 
     </div>
   );

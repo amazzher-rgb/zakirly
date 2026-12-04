@@ -538,38 +538,30 @@ export function downloadSessionsTemplate() {
     {
       'كود الحصة': 'SES-5001',
       'يوم الحصة': 'السبت',
-      'وقت البدء': '05:00 م',
+      'توقيت مصر': '05:00 م',
+      'دولة الطالب': 'السعودية',
+      'توقيت الطالب': '06:00 م',
       'المدة بالدقائق': 60,
       'اسم الطالب': 'أحمد محمد علي',
       'اسم المعلم': 'أ. أحمد السيد',
       'المادة الدراسية': 'الرياضيات',
       'رابط Microsoft Teams': 'https://teams.microsoft.com/l/meetup-join/zakirly-demo-1',
       'الحالة': 'مجدولة',
-      'ملاحظات': 'حصة أسبوعية ثابتة بتوقيت 12 ساعة',
+      'ملاحظات': 'حصة أسبوعية ثابتة بتوقيت مصر وتوقيت الطالب',
     },
     {
       'كود الحصة': 'SES-5002',
       'يوم الحصة': 'الإثنين',
-      'وقت البدء': '06:30 م',
+      'توقيت مصر': '06:30 م',
+      'دولة الطالب': 'الإمارات',
+      'توقيت الطالب': '08:30 م',
       'المدة بالدقائق': 60,
       'اسم الطالب': 'سارة خالد محمود',
       'اسم المعلم': 'أ. فاطمة الزهراء',
       'المادة الدراسية': 'اللغة الإنجليزية IGCSE',
       'رابط Microsoft Teams': 'https://teams.microsoft.com/l/meetup-join/zakirly-demo-2',
       'الحالة': 'مجدولة',
-      'ملاحظات': 'حصة أسبوعية ثابتة بتوقيت 12 ساعة',
-    },
-    {
-      'كود الحصة': 'SES-5003',
-      'يوم الحصة': 'الأربعاء',
-      'وقت البدء': '04:00 م',
-      'المدة بالدقائق': 60,
-      'اسم الطالب': 'يوسف إبراهيم',
-      'اسم المعلم': 'م. هشام عبد المنعم',
-      'المادة الدراسية': 'الرياضيات المتقدمة',
-      'رابط Microsoft Teams': 'https://teams.microsoft.com/l/meetup-join/zakirly-demo-3',
-      'الحالة': 'مجدولة',
-      'ملاحظات': 'حصة أسبوعية ثابتة بتوقيت 12 ساعة',
+      'ملاحظات': 'حصة أسبوعية ثابتة',
     },
   ];
 
@@ -578,3 +570,192 @@ export function downloadSessionsTemplate() {
   XLSX.utils.book_append_sheet(workbook, worksheet, 'نموذج_جدول_الحصص');
   XLSX.writeFile(workbook, 'نموذج_استيراد_جدول_الحصص_أكاديمية_ذاكرلي.xlsx');
 }
+
+// ----------------------------------------------------
+// UNIVERSAL GENERIC MODULE TEMPLATES & PARSERS
+// ----------------------------------------------------
+
+export interface ParsedGenericRow {
+  primaryLabel: string;
+  secondaryLabel: string;
+  thirdLabel: string;
+  statusLabel: string;
+  raw: Record<string, any>;
+}
+
+export function downloadModuleTemplate(moduleType: string) {
+  const templates: Record<string, { sheet: string; file: string; rows: Record<string, any>[] }> = {
+    attendance: {
+      sheet: 'نموذج_الحضور_والغياب',
+      file: 'نموذج_استيراد_الحضور_والغياب.xlsx',
+      rows: [
+        { 'التاريخ': new Date().toISOString().split('T')[0], 'اسم الطالب': 'أحمد محمد', 'اسم المعلم': 'أ. أحمد السيد', 'الحالة': 'حاضر', 'ملاحظات': 'حضور منتظم' },
+        { 'التاريخ': new Date().toISOString().split('T')[0], 'اسم الطالب': 'سارة خالد', 'اسم المعلم': 'أ. فاطمة الزهراء', 'الحالة': 'غائب بدون عذر', 'ملاحظات': 'خصم حصة ونصف أجر للمعلم' },
+      ],
+    },
+    parents: {
+      sheet: 'نموذج_أولياء_الأمور',
+      file: 'نموذج_استيراد_أولياء_الأمور.xlsx',
+      rows: [
+        { 'اسم ولي الأمر': 'محمد علي إبراهيم', 'الهاتف': '+201012345678', 'واتساب': '+201012345678', 'البريد الإلكتروني': 'parent@zakirly.edu', 'الوظيفة': 'مهندس', 'صلة القرابة': 'الأب' },
+      ],
+    },
+    courses: {
+      sheet: 'نموذج_المناهج_والدورات',
+      file: 'نموذج_استيراد_المناهج_والدورات.xlsx',
+      rows: [
+        { 'اسم المادة / الدورة': 'الرياضيات - الصف الأول الثانوي', 'الاسم الإنجليزي': 'Mathematics G10', 'التصنيف': 'أكاديمي', 'المستوى': 'المستوى الأول', 'سعر الحصة': 250, 'المدة': 60, 'الوصف': 'منهج متكامل' },
+      ],
+    },
+    subscriptions: {
+      sheet: 'نموذج_الاشتراكات',
+      file: 'نموذج_استيراد_الاشتراكات.xlsx',
+      rows: [
+        { 'اسم الطالب': 'أحمد محمد', 'اسم الباقة / المادة': 'باقة 12 حصة رياضيات', 'إجمالي الحصص': 12, 'الحصص المتبقية': 12, 'السعر': 3000, 'المدفوع': 3000, 'العملة': 'SAR', 'الحالة': 'نشط' },
+      ],
+    },
+    trial_lessons: {
+      sheet: 'نموذج_الحصص_التجريبية',
+      file: 'نموذج_استيراد_الحصص_التجريبية.xlsx',
+      rows: [
+        { 'اسم الطالب': 'عمر حسن', 'اسم ولي الأمر': 'حسن علي', 'هاتف ولي الأمر': '+201099887766', 'المادة / الدورة': 'اللغة الإنجليزية', 'المعلم': 'أ. فاطمة الزهراء', 'التاريخ': new Date().toISOString().split('T')[0], 'الوقت': '17:00', 'الحالة': 'مجدولة' },
+      ],
+    },
+    invoices: {
+      sheet: 'نموذج_الفواتير',
+      file: 'نموذج_استيراد_الفواتير.xlsx',
+      rows: [
+        { 'اسم الطالب': 'أحمد محمد', 'ولي الأمر': 'محمد علي', 'المبلغ الإجمالي': 3000, 'المدفوع': 1500, 'العملة': 'SAR', 'المادة': 'الرياضيات', 'تاريخ الاستحقاق': new Date().toISOString().split('T')[0], 'ملاحظات': 'دفعة أولى' },
+      ],
+    },
+    payrolls: {
+      sheet: 'نموذج_الرواتب',
+      file: 'نموذج_استيراد_الرواتب.xlsx',
+      rows: [
+        { 'اسم المعلم': 'أ. أحمد السيد', 'الشهر': new Date().getMonth() + 1, 'السنة': new Date().getFullYear(), 'عدد الحصص': 10, 'أجر الحصة': 250, 'المكافآت': 0, 'الخصومات': 0, 'ملاحظات': 'مسير رواتب' },
+      ],
+    },
+    users: {
+      sheet: 'نموذج_المستخدمين',
+      file: 'نموذج_استيراد_المستخدمين.xlsx',
+      rows: [
+        { 'الاسم': 'مشرف أكاديمي جديد', 'البريد الإلكتروني': 'new.sup@zakirly.edu', 'كلمة المرور': '123456', 'الدور': 'supervisor', 'الهاتف': '+201011223344' },
+      ],
+    },
+  };
+
+  const cfg = templates[moduleType] || templates.attendance;
+  const worksheet = XLSX.utils.json_to_sheet(cfg.rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, cfg.sheet);
+  XLSX.writeFile(workbook, cfg.file);
+}
+
+export function parseGenericModuleRows(moduleType: string, rows: any[]): ParsedGenericRow[] {
+  const out: ParsedGenericRow[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const values = Object.values(row).filter((v) => v !== null && v !== undefined && String(v).trim() !== '');
+    if (values.length === 0) continue;
+
+    if (moduleType === 'attendance') {
+      const student = getRowValue(row, ['اسم الطالب', 'الطالب', 'Student']);
+      if (!student) continue;
+      const teacher = getRowValue(row, ['اسم المعلم', 'المعلم', 'Teacher']) || 'المعلم';
+      const date = parseExcelDate(getRowValue(row, ['التاريخ', 'تاريخ الحصة', 'Date']));
+      const statusRaw = String(getRowValue(row, ['الحالة', 'حالة الحضور', 'Status']) || 'حاضر');
+      out.push({
+        primaryLabel: String(student).trim(),
+        secondaryLabel: String(teacher).trim(),
+        thirdLabel: date,
+        statusLabel: statusRaw,
+        raw: row,
+      });
+    } else if (moduleType === 'parents') {
+      const name = getRowValue(row, ['اسم ولي الأمر', 'ولي الأمر', 'الاسم', 'Name', 'Parent']);
+      if (!name) continue;
+      const phone = String(getRowValue(row, ['الهاتف', 'رقم الهاتف', 'واتساب', 'Phone']) || '');
+      const email = String(getRowValue(row, ['البريد', 'البريد الإلكتروني', 'Email']) || '');
+      out.push({
+        primaryLabel: String(name).trim(),
+        secondaryLabel: phone || '—',
+        thirdLabel: email || '—',
+        statusLabel: String(getRowValue(row, ['صلة القرابة', 'الوظيفة']) || 'ولي أمر'),
+        raw: row,
+      });
+    } else if (moduleType === 'courses') {
+      const title = getRowValue(row, ['اسم المادة', 'اسم المادة / الدورة', 'المادة', 'الدورة', 'الكورس', 'Title', 'Course']);
+      if (!title) continue;
+      const level = String(getRowValue(row, ['المستوى', 'Level']) || 'المستوى الأول');
+      const price = Number(getRowValue(row, ['سعر الحصة', 'السعر', 'Price'])) || 250;
+      out.push({
+        primaryLabel: String(title).trim(),
+        secondaryLabel: level,
+        thirdLabel: `${price} ج.م`,
+        statusLabel: String(getRowValue(row, ['التصنيف', 'Category']) || 'أكاديمي'),
+        raw: row,
+      });
+    } else if (moduleType === 'subscriptions') {
+      const student = getRowValue(row, ['اسم الطالب', 'الطالب', 'Student']);
+      if (!student) continue;
+      const pkg = String(getRowValue(row, ['اسم الباقة', 'اسم الباقة / المادة', 'الباقة', 'المادة', 'Package']) || 'باقة حصص');
+      const rem = Number(getRowValue(row, ['الحصص المتبقية', 'عدد الحصص', 'إجمالي الحصص', 'Sessions'])) || 12;
+      out.push({
+        primaryLabel: String(student).trim(),
+        secondaryLabel: pkg,
+        thirdLabel: `${rem} حصة`,
+        statusLabel: String(getRowValue(row, ['الحالة', 'Status']) || 'نشط'),
+        raw: row,
+      });
+    } else if (moduleType === 'trial_lessons') {
+      const student = getRowValue(row, ['اسم الطالب', 'الطالب', 'Student']);
+      if (!student) continue;
+      const course = String(getRowValue(row, ['المادة / الدورة', 'المادة', 'الدورة', 'الكورس', 'Course']) || 'حصة تجريبية');
+      const date = parseExcelDate(getRowValue(row, ['التاريخ', 'تاريخ الحصة', 'Date']));
+      out.push({
+        primaryLabel: String(student).trim(),
+        secondaryLabel: course,
+        thirdLabel: date,
+        statusLabel: String(getRowValue(row, ['الحالة', 'Status']) || 'مجدولة'),
+        raw: row,
+      });
+    } else if (moduleType === 'invoices') {
+      const student = getRowValue(row, ['اسم الطالب', 'الطالب', 'Student']);
+      if (!student) continue;
+      const amount = Number(getRowValue(row, ['المبلغ الإجمالي', 'المبلغ', 'الإجمالي', 'Amount'])) || 0;
+      const paid = Number(getRowValue(row, ['المدفوع', 'Paid'])) || 0;
+      out.push({
+        primaryLabel: String(student).trim(),
+        secondaryLabel: `${amount}`,
+        thirdLabel: `مدفوع: ${paid}`,
+        statusLabel: paid >= amount && amount > 0 ? 'مدفوعة' : paid > 0 ? 'جزئية' : 'غير مدفوعة',
+        raw: row,
+      });
+    } else if (moduleType === 'payrolls') {
+      const teacher = getRowValue(row, ['اسم المعلم', 'المعلم', 'Teacher']);
+      if (!teacher) continue;
+      const sessionsCount = Number(getRowValue(row, ['عدد الحصص', 'الحصص', 'Sessions'])) || 0;
+      const rate = Number(getRowValue(row, ['أجر الحصة', 'سعر الحصة', 'Rate'])) || 250;
+      out.push({
+        primaryLabel: String(teacher).trim(),
+        secondaryLabel: `${sessionsCount} حصة`,
+        thirdLabel: `${sessionsCount * rate} ج.م`,
+        statusLabel: 'مسودة راتب',
+        raw: row,
+      });
+    } else if (moduleType === 'users') {
+      const name = getRowValue(row, ['الاسم', 'اسم المستخدم', 'Name']);
+      const email = getRowValue(row, ['البريد الإلكتروني', 'البريد', 'Email']);
+      if (!name && !email) continue;
+      out.push({
+        primaryLabel: String(name || email).trim(),
+        secondaryLabel: String(email || '—').trim(),
+        thirdLabel: String(getRowValue(row, ['الهاتف', 'Phone']) || '—'),
+        statusLabel: String(getRowValue(row, ['الدور', 'الصلاحية', 'Role']) || 'supervisor'),
+        raw: row,
+      });
+    }
+  }
+  return out;
+}
+

@@ -24,6 +24,8 @@ import { AuditLogModule } from './modules/AuditLogModule';
 import { SettingsModule } from './modules/SettingsModule';
 
 import { LoginPage } from './components/LoginPage';
+import { SessionSleepGuardModal } from './components/SessionSleepGuardModal';
+import { MandatorySessionAlertModal } from './components/MandatorySessionAlertModal';
 
 const MainContent: React.FC = () => {
   const { activeModule, role, setActiveModule } = useApp();
@@ -124,7 +126,13 @@ const MainContent: React.FC = () => {
 };
 
 const AppContent: React.FC = () => {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, globalGuardNotice, clearGlobalGuardNotice } = useApp();
+
+  React.useEffect(() => {
+    if (!globalGuardNotice) return;
+    const t = setTimeout(() => clearGlobalGuardNotice(), 5500);
+    return () => clearTimeout(t);
+  }, [globalGuardNotice]);
 
   if (!isAuthenticated) {
     return <LoginPage />;
@@ -132,6 +140,17 @@ const AppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen max-w-full overflow-x-hidden bg-slate-100 text-slate-800 font-sans flex flex-col antialiased selection:bg-blue-600 selection:text-white relative">
+      {globalGuardNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[110] max-w-md w-[92%] bg-rose-700 text-white px-4 py-3 rounded-2xl shadow-2xl border border-rose-400 flex items-center justify-between gap-3 text-xs font-bold">
+          <span>{globalGuardNotice}</span>
+          <button
+            onClick={clearGlobalGuardNotice}
+            className="px-2 py-0.5 bg-white/20 hover:bg-white/30 rounded-lg text-[11px] shrink-0 cursor-pointer"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
       <Header />
       <div className="flex-1 flex flex-col md:flex-row min-w-0 max-w-full">
         <Sidebar />
@@ -140,6 +159,8 @@ const AppContent: React.FC = () => {
       <MobileBottomNav />
       <NotificationDrawer />
       <ERDiagramModal />
+      <MandatorySessionAlertModal />
+      <SessionSleepGuardModal />
     </div>
   );
 };

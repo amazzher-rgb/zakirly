@@ -18,16 +18,34 @@ import {
   parseStudentsFromRows,
   parseTeachersFromRows,
   parseSessionsFromRows,
+  parseGenericModuleRows,
   downloadStudentsTemplate,
   downloadTeachersTemplate,
   downloadSessionsTemplate,
+  downloadModuleTemplate,
+  getRowValue,
+  parseExcelDate,
+  parseExcelTime,
   ParsedStudentRow,
   ParsedTeacherRow,
   ParsedSessionRow,
+  ParsedGenericRow,
 } from '../utils/excelImporter';
-import { formatTime12H } from '../utils/timeUtils';
+import { formatTime12H, getEgyptDateString } from '../utils/timeUtils';
+import { getAttendanceImpact, isArabicNameMatch } from '../utils/accountingUtils';
 
-export type ExcelImportType = 'students' | 'teachers' | 'sessions';
+export type ExcelImportType =
+  | 'students'
+  | 'teachers'
+  | 'sessions'
+  | 'attendance'
+  | 'parents'
+  | 'courses'
+  | 'subscriptions'
+  | 'trial_lessons'
+  | 'invoices'
+  | 'payrolls'
+  | 'users';
 
 interface ExcelImportModalProps {
   isOpen: boolean;
@@ -52,6 +70,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const [parsedStudents, setParsedStudents] = useState<ParsedStudentRow[]>([]);
   const [parsedTeachers, setParsedTeachers] = useState<ParsedTeacherRow[]>([]);
   const [parsedSessions, setParsedSessions] = useState<ParsedSessionRow[]>([]);
+  const [parsedGeneric, setParsedGeneric] = useState<ParsedGenericRow[]>([]);
   const [importSuccess, setImportSuccess] = useState<{
     total: number;
     created: number;
@@ -66,7 +85,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         return {
           title: 'استيراد شيت الطلاب (Excel)',
           description:
-            'ارفع شيت بيانات الطلاب وسيتم إنشاء ملفات الطلاب وأولياء الأمور واشتراكات الحصص آلياً كأنك أدخلتها يدوياً.',
+            'ارفع شيت بيانات الطلاب وسيتم إنشاء ملفات الطلاب وأولياء الأمور واشتراكات الحصص آلياً.',
           color: 'blue',
           downloadTemplate: downloadStudentsTemplate,
         };
@@ -74,7 +93,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         return {
           title: 'استيراد شيت المعلمين (Excel)',
           description:
-            'ارفع شيت هيئة التدريس وسيتم تسجيل المعلمين وتعيين المواد وسعر الحصة وإنشاء حسابات الدخول بكلمات المرور تلقائياً.',
+            'ارفع شيت هيئة التدريس وسيتم تسجيل المعلمين وتعيين المواد وسعر الحصة وإنشاء حسابات الدخول تلقائياً.',
           color: 'emerald',
           downloadTemplate: downloadTeachersTemplate,
         };
@@ -82,9 +101,65 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         return {
           title: 'استيراد شيت جدول الحصص (Excel)',
           description:
-            'ارفع شيت مواعيد الحصص وسيتم إدراجها في الجدول الأسبوعي وفق أيام الأسبوع والمواعيد بنظام 12 ساعة (مثل: 05:00 م) وربطها بالمعلمين والطلاب وروابط Teams فوراً.',
+            'ارفع شيت مواعيد الحصص وسيتم إدراجها في الجدول الأسبوعي مع توقيت مصر وتوقيت الطالب وربطها بالمعلمين والطلاب.',
           color: 'indigo',
           downloadTemplate: downloadSessionsTemplate,
+        };
+      case 'attendance':
+        return {
+          title: 'استيراد شيت الحضور والغياب (Excel)',
+          description: 'ارفع سجلات الحضور والغياب مع تطبيق قواعد الخصم وأجر المعلم (غائب بعذر / بدون عذر) تلقائياً.',
+          color: 'emerald',
+          downloadTemplate: () => downloadModuleTemplate('attendance'),
+        };
+      case 'parents':
+        return {
+          title: 'استيراد شيت أولياء الأمور (Excel)',
+          description: 'ارفع بيانات أولياء الأمور وأرقام التواصل لربطها مباشرة بالنظام.',
+          color: 'blue',
+          downloadTemplate: () => downloadModuleTemplate('parents'),
+        };
+      case 'courses':
+        return {
+          title: 'استيراد شيت المناهج والدورات واللغات (Excel)',
+          description: 'ارفع قائمة المواد الدراسية والدورات واللغات والأسعار دفعة واحدة.',
+          color: 'purple',
+          downloadTemplate: () => downloadModuleTemplate('courses'),
+        };
+      case 'subscriptions':
+        return {
+          title: 'استيراد شيت الاشتراكات والباقات (Excel)',
+          description: 'ارفع باقات الطلاب وعدد الحصص المتبقية والمدفوعات.',
+          color: 'blue',
+          downloadTemplate: () => downloadModuleTemplate('subscriptions'),
+        };
+      case 'trial_lessons':
+        return {
+          title: 'استيراد شيت الحصص التجريبية (Excel)',
+          description: 'ارفع جدول الحصص التجريبية ومواعيدها وأولياء الأمور.',
+          color: 'purple',
+          downloadTemplate: () => downloadModuleTemplate('trial_lessons'),
+        };
+      case 'invoices':
+        return {
+          title: 'استيراد شيت الفواتير والمالية (Excel)',
+          description: 'ارفع الفواتير والدفعات المالية وحالات السداد.',
+          color: 'emerald',
+          downloadTemplate: () => downloadModuleTemplate('invoices'),
+        };
+      case 'payrolls':
+        return {
+          title: 'استيراد شيت مسير الرواتب (Excel)',
+          description: 'ارفع كشوف رواتب المعلمين والمكافآت والخصومات.',
+          color: 'emerald',
+          downloadTemplate: () => downloadModuleTemplate('payrolls'),
+        };
+      case 'users':
+        return {
+          title: 'استيراد شيت حسابات المستخدمين (Excel)',
+          description: 'ارفع حسابات المشرفين والمديرين والمعلمين بكلمات المرور والأدوار.',
+          color: 'indigo',
+          downloadTemplate: () => downloadModuleTemplate('users'),
         };
     }
   };
@@ -96,6 +171,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     setParsedStudents([]);
     setParsedTeachers([]);
     setParsedSessions([]);
+    setParsedGeneric([]);
     setErrorMsg(null);
     setImportSuccess(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -139,6 +215,12 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           throw new Error('لم يتم العثور على أي حصص مطابقة. يرجى التأكد من وجود أعمدة "اسم الطالب" أو "اسم المعلم" والتاريخ والوقت.');
         }
         setParsedSessions(parsed);
+      } else {
+        const parsed = parseGenericModuleRows(type, rawRows);
+        if (parsed.length === 0) {
+          throw new Error('لم يتم العثور على صفوف صالحة في الملف. يرجى تحميل النموذج المعتمد والتأكد من أسماء الأعمدة.');
+        }
+        setParsedGeneric(parsed);
       }
     } catch (err: any) {
       console.error('Error importing Excel:', err);
@@ -468,6 +550,214 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           created,
           updated,
         });
+      } else {
+        let created = 0;
+        const todayDate = getEgyptDateString();
+
+        updateDatabaseState(
+          (draft) => {
+            for (const item of parsedGeneric) {
+              const row = item.raw;
+              if (type === 'attendance') {
+                const stName = item.primaryLabel;
+                const tchName = item.secondaryLabel;
+                const st = (draft.students || []).find((s) => isArabicNameMatch(s.nameAr, stName));
+                const tch = (draft.teachers || []).find((t) => isArabicNameMatch(t.nameAr, tchName));
+                const rawSt = item.statusLabel.toLowerCase();
+                let attStatus: 'present' | 'late' | 'absent_excused' | 'absent_unexcused' = 'present';
+                if (rawSt.includes('بدون') || rawSt.includes('unexcused')) attStatus = 'absent_unexcused';
+                else if (rawSt.includes('بعذر') || rawSt.includes('excused') || rawSt.includes('غائب')) attStatus = 'absent_excused';
+                else if (rawSt.includes('متأخر') || rawSt.includes('late')) attStatus = 'late';
+
+                const impact = getAttendanceImpact(attStatus);
+                draft.attendance.unshift({
+                  id: `att-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  sessionId: `sess-imp-${Date.now()}-${created}`,
+                  studentId: st?.id || `stu-imp-${created}`,
+                  studentNameAr: st?.nameAr || stName,
+                  teacherId: tch?.id || '',
+                  teacherNameAr: tch?.nameAr || tchName,
+                  date: item.thirdLabel || todayDate,
+                  status: attStatus,
+                  teacherSessionWeight: impact.teacherSessionWeight,
+                  studentDeducted: impact.studentDelta < 0,
+                  notes: String(getRowValue(row, ['ملاحظات', 'Notes']) || 'مستورد من Excel'),
+                  loggedBy: 'استيراد Excel',
+                  timestamp: new Date().toISOString(),
+                });
+
+                if (st && impact.studentDelta !== 0) {
+                  st.remainingSessions = (st.remainingSessions ?? 0) + impact.studentDelta;
+                  st.totalSessionsCompleted = (st.totalSessionsCompleted || 0) + impact.studentCompletedDelta;
+                }
+                if (tch && impact.teacherSessionWeight > 0) {
+                  tch.completedSessionsCount = Math.round(((tch.completedSessionsCount || 0) + impact.teacherSessionWeight) * 100) / 100;
+                  tch.totalEarned = Math.round(((tch.totalEarned || 0) + (tch.perSessionRate || 250) * impact.teacherSessionWeight) * 100) / 100;
+                }
+                created++;
+              } else if (type === 'parents') {
+                const phone = String(getRowValue(row, ['الهاتف', 'رقم الهاتف', 'Phone']) || '+201000000000');
+                draft.parents.unshift({
+                  id: `par-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  code: `PAR-${Math.floor(2000 + Math.random() * 7999)}`,
+                  nameAr: item.primaryLabel,
+                  nameEn: item.primaryLabel,
+                  phone,
+                  whatsapp: String(getRowValue(row, ['واتساب', 'WhatsApp']) || phone),
+                  email: String(getRowValue(row, ['البريد الإلكتروني', 'البريد', 'Email']) || `parent.${Date.now()}@zakirly.edu`),
+                  occupation: String(getRowValue(row, ['الوظيفة', 'Occupation']) || ''),
+                  relationship: String(getRowValue(row, ['صلة القرابة', 'Relationship']) || 'ولي أمر'),
+                  childrenIds: [],
+                  totalDue: Number(getRowValue(row, ['المستحق', 'Total Due'])) || 0,
+                  createdAt: todayDate,
+                });
+                created++;
+              } else if (type === 'courses') {
+                const catRaw = String(getRowValue(row, ['التصنيف', 'Category']) || '').toLowerCase();
+                const category: 'language' | 'academic' | 'quran' | 'general' =
+                  catRaw.includes('لغ') || catRaw.includes('lang')
+                    ? 'language'
+                    : catRaw.includes('قرآن') || catRaw.includes('quran')
+                      ? 'quran'
+                      : 'academic';
+                draft.courseSubjects.unshift({
+                  id: `cs-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  code: `CS-${Math.floor(100 + Math.random() * 899)}`,
+                  titleAr: item.primaryLabel,
+                  titleEn: String(getRowValue(row, ['الاسم الإنجليزي', 'Title En']) || item.primaryLabel),
+                  category,
+                  level: String(getRowValue(row, ['المستوى', 'Level']) || 'المستوى الأول'),
+                  pricePerSession: Number(getRowValue(row, ['سعر الحصة', 'السعر', 'Price'])) || 250,
+                  suggestedDurationMinutes: Number(getRowValue(row, ['المدة', 'Duration'])) || 60,
+                  status: 'active',
+                  descriptionAr: String(getRowValue(row, ['الوصف', 'Description']) || ''),
+                });
+                created++;
+              } else if (type === 'subscriptions') {
+                const st = (draft.students || []).find((s) => isArabicNameMatch(s.nameAr, item.primaryLabel));
+                const totalS = Number(getRowValue(row, ['إجمالي الحصص', 'عدد الحصص', 'Total Sessions'])) || 12;
+                const remS = Number(getRowValue(row, ['الحصص المتبقية', 'Remaining'])) || totalS;
+                const price = Number(getRowValue(row, ['السعر', 'Price'])) || 3000;
+                const paid = Number(getRowValue(row, ['المدفوع', 'Paid'])) || price;
+                draft.subscriptions.unshift({
+                  id: `sub-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  studentId: st?.id || `stu-sub-${created}`,
+                  studentNameAr: st?.nameAr || item.primaryLabel,
+                  courseId: 'cs-101',
+                  courseTitleAr: item.secondaryLabel,
+                  totalSessions: totalS,
+                  remainingSessions: remS,
+                  price,
+                  paidAmount: paid,
+                  currency: String(getRowValue(row, ['العملة', 'Currency']) || 'SAR'),
+                  startDate: todayDate,
+                  endDate: new Date(Date.now() + 90 * 86400000).toISOString().split('T')[0],
+                  status: remS <= 2 ? 'pending_renewal' : 'active',
+                  autoRenewal: true,
+                  notes: 'مستورد عبر Excel',
+                });
+                created++;
+              } else if (type === 'trial_lessons') {
+                const tchName = String(getRowValue(row, ['المعلم', 'اسم المعلم', 'Teacher']) || '');
+                const tch = (draft.teachers || []).find((t) => isArabicNameMatch(t.nameAr, tchName));
+                draft.trialLessons.unshift({
+                  id: `trl-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  studentNameAr: item.primaryLabel,
+                  parentNameAr: String(getRowValue(row, ['اسم ولي الأمر', 'ولي الأمر', 'Parent']) || `ولي أمر ${item.primaryLabel}`),
+                  parentPhone: String(getRowValue(row, ['هاتف ولي الأمر', 'الهاتف', 'Phone']) || '+201000000000'),
+                  courseId: 'cs-101',
+                  courseTitleAr: item.secondaryLabel,
+                  assignedTeacherId: tch?.id || draft.teachers[0]?.id || '',
+                  assignedTeacherNameAr: tch?.nameAr || tchName || 'المعلم',
+                  scheduledDate: item.thirdLabel || todayDate,
+                  scheduledTime: parseExcelTime(getRowValue(row, ['الوقت', 'Time'])),
+                  status: 'scheduled',
+                  createdAt: todayDate,
+                });
+                created++;
+              } else if (type === 'invoices') {
+                const st = (draft.students || []).find((s) => isArabicNameMatch(s.nameAr, item.primaryLabel));
+                const amount = Number(getRowValue(row, ['المبلغ الإجمالي', 'المبلغ', 'Amount'])) || 0;
+                const paid = Number(getRowValue(row, ['المدفوع', 'Paid'])) || 0;
+                const rem = Math.max(0, amount - paid);
+                draft.invoices.unshift({
+                  id: `inv-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  invoiceNumber: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 8999)}`,
+                  studentId: st?.id || `stu-inv-${created}`,
+                  studentNameAr: st?.nameAr || item.primaryLabel,
+                  parentId: st?.parentId || '',
+                  parentNameAr: String(getRowValue(row, ['ولي الأمر', 'Parent']) || st?.parentNameAr || 'ولي الأمر'),
+                  amount,
+                  paidAmount: paid,
+                  remainingAmount: rem,
+                  currency: String(getRowValue(row, ['العملة', 'Currency']) || 'SAR'),
+                  status: rem === 0 && amount > 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
+                  type: 'subscription',
+                  subjectNameAr: String(getRowValue(row, ['المادة', 'Subject']) || ''),
+                  dueDate: parseExcelDate(getRowValue(row, ['تاريخ الاستحقاق', 'Due Date'])),
+                  notes: String(getRowValue(row, ['ملاحظات', 'Notes']) || 'مستورد عبر Excel'),
+                  createdAt: todayDate,
+                });
+                created++;
+              } else if (type === 'payrolls') {
+                const tch = (draft.teachers || []).find((t) => isArabicNameMatch(t.nameAr, item.primaryLabel));
+                const count = Number(getRowValue(row, ['عدد الحصص', 'الحصص', 'Sessions'])) || 0;
+                const rate = Number(getRowValue(row, ['أجر الحصة', 'سعر الحصة', 'Rate'])) || tch?.perSessionRate || 250;
+                const bonus = Number(getRowValue(row, ['المكافآت', 'Bonus'])) || 0;
+                const deductions = Number(getRowValue(row, ['الخصومات', 'Deductions'])) || 0;
+                const gross = count * rate;
+                draft.payrolls.unshift({
+                  id: `pay-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                  tenantId: activeTenantId,
+                  teacherId: tch?.id || `tch-pay-${created}`,
+                  teacherNameAr: tch?.nameAr || item.primaryLabel,
+                  month: Number(getRowValue(row, ['الشهر', 'Month'])) || new Date().getMonth() + 1,
+                  year: Number(getRowValue(row, ['السنة', 'Year'])) || new Date().getFullYear(),
+                  sessionsCount: count,
+                  totalHours: count,
+                  ratePerSession: rate,
+                  grossAmount: gross,
+                  bonus,
+                  deductions,
+                  netSalary: gross + bonus - deductions,
+                  status: 'draft',
+                  notes: String(getRowValue(row, ['ملاحظات', 'Notes']) || 'مستورد عبر Excel'),
+                });
+                created++;
+              } else if (type === 'users') {
+                const email = String(getRowValue(row, ['البريد الإلكتروني', 'البريد', 'Email']) || `user.${Date.now()}@zakirly.edu`).trim();
+                const exists = (draft.users || []).some((u) => u.email.toLowerCase() === email.toLowerCase());
+                if (!exists) {
+                  draft.users.unshift({
+                    id: `usr-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+                    tenantId: activeTenantId,
+                    name: item.primaryLabel,
+                    nameAr: item.primaryLabel,
+                    email,
+                    password: String(getRowValue(row, ['كلمة المرور', 'Password']) || '123456'),
+                    role: (String(getRowValue(row, ['الدور', 'الصلاحية', 'Role']) || 'supervisor') as any),
+                    phone: String(getRowValue(row, ['الهاتف', 'Phone']) || ''),
+                    status: 'active',
+                  });
+                  created++;
+                }
+              }
+            }
+          },
+          { module: type, actionType: 'import', actionAr: `استيراد شيت Excel (${info.title})` }
+        );
+
+        setImportSuccess({
+          total: parsedGeneric.length,
+          created,
+          updated: 0,
+        });
       }
     } catch (err: any) {
       console.error('Import error:', err);
@@ -482,14 +772,18 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
       ? parsedStudents.length
       : type === 'teachers'
       ? parsedTeachers.length
-      : parsedSessions.length;
+      : type === 'sessions'
+      ? parsedSessions.length
+      : parsedGeneric.length;
 
   const existingCount =
     type === 'students'
       ? parsedStudents.filter((s) => s.isExisting).length
       : type === 'teachers'
       ? parsedTeachers.filter((t) => t.isExisting).length
-      : parsedSessions.filter((s) => s.isExisting).length;
+      : type === 'sessions'
+      ? parsedSessions.filter((s) => s.isExisting).length
+      : 0;
 
   const newCount = currentCount - existingCount;
 
@@ -731,6 +1025,15 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                           <th className="p-3">الحالة</th>
                         </tr>
                       )}
+                      {type !== 'students' && type !== 'teachers' && type !== 'sessions' && (
+                        <tr>
+                          <th className="p-3">#</th>
+                          <th className="p-3">العنصر الأساسي</th>
+                          <th className="p-3">التفصيل</th>
+                          <th className="p-3">القيمة / التاريخ</th>
+                          <th className="p-3">الحالة / النوع</th>
+                        </tr>
+                      )}
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {type === 'students' &&
@@ -800,6 +1103,23 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                             <td className="p-3">
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
                                 {ses.status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+
+                      {type !== 'students' &&
+                        type !== 'teachers' &&
+                        type !== 'sessions' &&
+                        parsedGeneric.map((row, idx) => (
+                          <tr key={idx} className="hover:bg-slate-50 transition-colors">
+                            <td className="p-3 text-slate-400 font-mono">{idx + 1}</td>
+                            <td className="p-3 font-bold text-slate-900">{row.primaryLabel}</td>
+                            <td className="p-3 text-slate-700">{row.secondaryLabel}</td>
+                            <td className="p-3 font-mono text-blue-700 font-bold">{row.thirdLabel}</td>
+                            <td className="p-3">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                {row.statusLabel}
                               </span>
                             </td>
                           </tr>

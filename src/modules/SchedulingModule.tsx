@@ -24,10 +24,18 @@ import {
   EyeOff,
   AlertTriangle,
   Layers,
+  Globe,
+  Bell,
+  RefreshCw,
 } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import { exportToExcel } from '../utils/excelExporter';
-import { formatTime12H } from '../utils/timeUtils';
+import {
+  formatTime12H,
+  STUDENT_COUNTRIES,
+  convertEgyptTimeToCountry,
+  getEgyptDateString,
+} from '../utils/timeUtils';
 import { Time12HPicker } from '../components/Time12HPicker';
 import { isArabicNameMatch } from '../utils/accountingUtils';
 
@@ -93,7 +101,7 @@ interface UndoAction {
 }
 
 export const SchedulingModule: React.FC = () => {
-  const { db, lang, createSession, completeSession, updateDatabaseState } = useApp();
+  const { db, lang, createSession, completeSession, updateDatabaseState, canPermanentlyDelete, triggerSessionAlert } = useApp();
   const [selectedDayTab, setSelectedDayTab] = useState('all');
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
@@ -200,6 +208,11 @@ export const SchedulingModule: React.FC = () => {
   const [studentId, setStudentId] = useState(db.students[0]?.id || '');
   const [courseId, setCourseId] = useState(db.courseSubjects[0]?.id || '');
   const [startTime, setStartTime] = useState('17:00');
+  const [studentCountry, setStudentCountry] = useState(db.students[0]?.country || 'السعودية');
+  const [studentTime, setStudentTime] = useState(() =>
+    convertEgyptTimeToCountry('17:00', db.students[0]?.country || 'السعودية')
+  );
+  const [studentTimeManual, setStudentTimeManual] = useState(false);
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [customTeamsLink, setCustomTeamsLink] = useState('');
 
@@ -209,8 +222,44 @@ export const SchedulingModule: React.FC = () => {
   const [editCourseId, setEditCourseId] = useState('');
   const [editDayId, setEditDayId] = useState('saturday');
   const [editStartTime, setEditStartTime] = useState('17:00');
+  const [editStudentCountry, setEditStudentCountry] = useState('السعودية');
+  const [editStudentTime, setEditStudentTime] = useState('17:00');
+  const [editStudentTimeManual, setEditStudentTimeManual] = useState(false);
   const [editDurationMinutes, setEditDurationMinutes] = useState(60);
   const [editCustomTeamsLink, setEditCustomTeamsLink] = useState('');
+
+  // Auto-sync Student Time when Egypt Time or Country changes (unless manually overridden)
+  useEffect(() => {
+    if (!studentTimeManual) {
+      setStudentTime(convertEgyptTimeToCountry(startTime, studentCountry));
+    }
+  }, [startTime, studentCountry, studentTimeManual]);
+
+  useEffect(() => {
+    if (!editStudentTimeManual) {
+      setEditStudentTime(convertEgyptTimeToCountry(editStartTime, editStudentCountry));
+    }
+  }, [editStartTime, editStudentCountry, editStudentTimeManual]);
+
+  const handleSelectAddStudent = (newStudentId: string) => {
+    setStudentId(newStudentId);
+    const stu = db.students.find((s) => s.id === newStudentId);
+    if (stu?.country) {
+      setStudentCountry(stu.country);
+      setStudentTimeManual(false);
+      setStudentTime(convertEgyptTimeToCountry(startTime, stu.country));
+    }
+  };
+
+  const handleSelectEditStudent = (newStudentId: string) => {
+    setEditStudentId(newStudentId);
+    const stu = db.students.find((s) => s.id === newStudentId);
+    if (stu?.country) {
+      setEditStudentCountry(stu.country);
+      setEditStudentTimeManual(false);
+      setEditStudentTime(convertEgyptTimeToCountry(editStartTime, stu.country));
+    }
+  };
 
   const openAddModalForDay = (targetDay: string | number = 'saturday') => {
     let resolvedDayId = 'saturday';
@@ -235,7 +284,13 @@ export const SchedulingModule: React.FC = () => {
     if (validTeacher) setTeacherId(validTeacher.id);
 
     const validStudent = db.students.find((s) => s.id === studentId) || db.students[0];
-    if (validStudent) setStudentId(validStudent.id);
+    if (validStudent) {
+      setStudentId(validStudent.id);
+      const ctry = validStudent.country || 'السعودية';
+      setStudentCountry(ctry);
+      setStudentTimeManual(false);
+      setStudentTime(convertEgyptTimeToCountry(startTime, ctry));
+    }
 
     const validCourse = db.courseSubjects.find((c) => c.id === courseId) || db.courseSubjects[0];
     if (validCourse) setCourseId(validCourse.id);
@@ -253,7 +308,14 @@ export const SchedulingModule: React.FC = () => {
     setEditCourseId(session.courseId || db.courseSubjects[0]?.id || '');
     const dayInfo = getSessionDay(session);
     setEditDayId(dayInfo.id);
-    setEditStartTime(session.startTime || '17:00');
+    const egyptT = session.egyptTime || session.startTime || '17:00';
+    setEditStartTime(egyptT);
+    const stu = db.students.find((s) => s.id === session.studentId);
+    const ctry = session.studentCountry || stu?.country || 'مصر';
+    setEditStudentCountry(ctry);
+    const isManual = !!session.studentTimeManual;
+    setEditStudentTimeManual(isManual);
+    setEditStudentTime(session.studentTime || convertEgyptTimeToCountry(egyptT, ctry));
     setEditDurationMinutes(session.durationMinutes || 60);
     setEditCustomTeamsLink(session.meetingUrl || '');
   };
@@ -297,6 +359,10 @@ export const SchedulingModule: React.FC = () => {
       dayNum: dayObj.dayNum,
       date: dayObj.nameAr,
       startTime,
+      egyptTime: startTime,
+      studentCountry,
+      studentTime,
+      studentTimeManual,
       durationMinutes,
       meetingUrl: customTeamsLink.trim() || `https://teams.microsoft.com/l/meetup-join/zakirly-${Math.floor(1000 + Math.random() * 9000)}`,
     });
@@ -366,6 +432,10 @@ export const SchedulingModule: React.FC = () => {
         target.dayNum = dayObj.dayNum;
         target.date = dayObj.nameAr;
         target.startTime = editStartTime;
+        target.egyptTime = editStartTime;
+        target.studentCountry = editStudentCountry;
+        target.studentTime = editStudentTime;
+        target.studentTimeManual = editStudentTimeManual;
         target.endTime = calculatedEndTime;
         target.durationMinutes = editDurationMinutes;
         target.meetingUrl = editCustomTeamsLink.trim() || target.meetingUrl;
@@ -386,78 +456,73 @@ export const SchedulingModule: React.FC = () => {
     setActionFeedback({
       type: 'success',
       message: 'تم حفظ تعديل الحصة بنجاح!',
-      details: `تم تحديث موعد ومعلومات حصة الطالب (${selStudent.nameAr}) في يوم ${dayObj.nameAr}.`,
+      details: `تم تحديث موعد ومعلومات حصة الطالب (${selStudent.nameAr}) في يوم ${dayObj.nameAr} (مصر: ${formatTime12H(editStartTime)} / ${editStudentCountry}: ${formatTime12H(editStudentTime)}).`,
       showUndoBtn: true,
     });
     setTimeout(() => setActionFeedback(null), 7000);
   };
 
   const handleDeleteSession = (id: string) => {
+    if (!canPermanentlyDelete) {
+      setDeletingSessionId(null);
+      return;
+    }
     const sessionToDelete = db.sessions.find((s) => s.id === id);
     if (!sessionToDelete) {
       setDeletingSessionId(null);
       return;
     }
 
-    const linkedAttendance = (db.attendance || []).filter((att) => att.sessionId === id);
-
+    // Preserve historical attendance records so they NEVER vanish from Attendance sheet
     updateDatabaseState((draft) => {
       draft.sessions = draft.sessions.filter((s) => s.id !== id);
-      draft.attendance = (draft.attendance || []).filter((att) => att.sessionId !== id);
     });
 
-    // Remove from selection if selected
     setSelectedSessionIds((prev) => prev.filter((sId) => sId !== id));
     setDeletingSessionId(null);
 
-    // Push to undo stack
     pushUndo(`حذف حصة الطالب (${sessionToDelete.studentNameAr})`, () => {
       updateDatabaseState((draft) => {
         draft.sessions.unshift(sessionToDelete);
-        if (linkedAttendance.length > 0) {
-          draft.attendance = [...linkedAttendance, ...(draft.attendance || [])];
-        }
       });
     });
 
     setActionFeedback({
       type: 'success',
       message: `تم حذف الحصة بنجاح!`,
-      details: `تم حذف حصة الطالب (${sessionToDelete.studentNameAr}). يمكنك التراجع عن الحذف في أي وقت بالضغط على زر التراجع.`,
+      details: `تم حذف حصة الطالب (${sessionToDelete.studentNameAr}) مع الاحتفاظ بكامل سجل الحضور والغياب التاريخي.`,
       showUndoBtn: true,
     });
     setTimeout(() => setActionFeedback(null), 8000);
   };
 
   const handleBulkDelete = () => {
-    if (selectedSessionIds.length === 0) return;
+    if (!canPermanentlyDelete || selectedSessionIds.length === 0) {
+      setIsBulkDeleteOpen(false);
+      return;
+    }
 
     const idsToDelete = [...selectedSessionIds];
     const sessionsToDelete = db.sessions.filter((s) => idsToDelete.includes(s.id));
-    const linkedAttendance = (db.attendance || []).filter((att) => idsToDelete.includes(att.sessionId));
 
+    // Preserve historical attendance records
     updateDatabaseState((draft) => {
       draft.sessions = draft.sessions.filter((s) => !idsToDelete.includes(s.id));
-      draft.attendance = (draft.attendance || []).filter((att) => !idsToDelete.includes(att.sessionId));
     });
 
     setSelectedSessionIds([]);
     setIsBulkDeleteOpen(false);
 
-    // Push to Undo
     pushUndo(`حذف متعدد لعدد (${sessionsToDelete.length}) حصص`, () => {
       updateDatabaseState((draft) => {
         draft.sessions = [...sessionsToDelete, ...draft.sessions];
-        if (linkedAttendance.length > 0) {
-          draft.attendance = [...linkedAttendance, ...(draft.attendance || [])];
-        }
       });
     });
 
     setActionFeedback({
       type: 'success',
       message: `تم حذف ${sessionsToDelete.length} حصة محددة بنجاح!`,
-      details: 'يمكنك استعادة الحصص المحذوفة مباشرة عبر الضغط على زر التراجع.',
+      details: 'تم الاحتفاظ بسجلات الحضور التاريخية، ويمكنك استعادة الحصص المحذوفة عبر زر التراجع.',
       showUndoBtn: true,
     });
     setTimeout(() => setActionFeedback(null), 8000);
@@ -488,14 +553,20 @@ export const SchedulingModule: React.FC = () => {
     }
   };
 
-  const handleExport = () => {
-    const exportData = filteredSessions.map((s) => {
+  const handleExport = (targetSessions: any[] = filteredSessions, daySuffix = '') => {
+    const exportData = targetSessions.map((s) => {
       const dayInfo = getSessionDay(s);
+      const stu = db.students.find((st) => st.id === s.studentId);
+      const egyptT = s.egyptTime || s.startTime;
+      const stuCountry = s.studentCountry || stu?.country || 'مصر';
+      const stuT = s.studentTime || convertEgyptTimeToCountry(egyptT, stuCountry);
       return {
         'كود الحصة': s.code,
         'يوم الحصة': dayInfo.nameAr,
-        'وقت البدء': formatTime12H(s.startTime),
-        'وقت الانتهاء': formatTime12H(s.endTime),
+        'توقيت مصر': formatTime12H(egyptT),
+        'دولة الطالب': stuCountry,
+        'توقيت الطالب': formatTime12H(stuT),
+        'وقت الانتهاء (مصر)': formatTime12H(s.endTime),
         'المدة بالدقائق': s.durationMinutes,
         'اسم الطالب': s.studentNameAr,
         'اسم المعلم': s.teacherNameAr,
@@ -505,12 +576,16 @@ export const SchedulingModule: React.FC = () => {
         'ملاحظات': s.notes || '',
       };
     });
-    exportToExcel(exportData, 'جدول_الحصص_الأسبوعي_أكاديمية_ذاكرلي', 'جدول_الحصص');
+    const fileName = daySuffix
+      ? `جدول_حصص_${daySuffix}_أكاديمية_ذاكرلي`
+      : 'جدول_الحصص_الأسبوعي_أكاديمية_ذاكرلي';
+    exportToExcel(exportData, fileName, daySuffix || 'جدول_الحصص');
   };
 
   const handleComplete = async (session: any) => {
     setCompletingId(session.id);
     setActionFeedback(null);
+    const todayEgypt = getEgyptDateString();
     try {
       const res = await completeSession(
         session.id,
@@ -520,28 +595,27 @@ export const SchedulingModule: React.FC = () => {
       );
 
       if (res && res.success) {
-        // Push undo for session completion
         pushUndo(`إكمال حصة الطالب (${session.studentNameAr})`, () => {
           updateDatabaseState((draft) => {
             const target = draft.sessions.find((s) => s.id === session.id);
             if (target) {
               target.status = 'scheduled';
             }
-            // roll back student remaining sessions
             const stu = draft.students.find((s) => s.id === session.studentId || isArabicNameMatch(s.nameAr, session.studentNameAr));
             if (stu) {
               stu.remainingSessions = (stu.remainingSessions || 0) + 1;
               stu.totalSessionsCompleted = Math.max(0, (stu.totalSessionsCompleted || 1) - 1);
             }
-            // roll back teacher earned
             const tch = draft.teachers.find((t) => t.id === session.teacherId || isArabicNameMatch(t.nameAr, session.teacherNameAr));
             if (tch) {
               tch.completedSessionsCount = Math.max(0, (tch.completedSessionsCount || 1) - 1);
               const rate = tch.perSessionRate || tch.hourlyRate || 250;
               tch.totalEarned = Math.max(0, (tch.totalEarned || rate) - rate);
             }
-            // remove attendance record
-            draft.attendance = (draft.attendance || []).filter((a) => a.sessionId !== session.id);
+            // Only remove TODAY's attendance record (never wipe previous weeks!)
+            draft.attendance = (draft.attendance || []).filter(
+              (a) => !(a.sessionId === session.id && a.date === todayEgypt)
+            );
           });
         });
 
@@ -647,13 +721,31 @@ export const SchedulingModule: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {canPermanentlyDelete ? (
+              <button
+                type="button"
+                onClick={() => setIsBulkDeleteOpen(true)}
+                className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shadow-md active:scale-95"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>حذف الحصص المحددة ({selectedSessionIds.length})</span>
+              </button>
+            ) : (
+              <span className="px-3 py-1.5 bg-slate-800 text-amber-300 rounded-xl text-[11px] font-bold">
+                الحذف النهائي متاح لمدير النظام الأقصى فقط
+              </span>
+            )}
+
             <button
               type="button"
-              onClick={() => setIsBulkDeleteOpen(true)}
-              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shadow-md active:scale-95"
+              onClick={() => {
+                const selList = db.sessions.filter((s) => selectedSessionIds.includes(s.id));
+                handleExport(selList, 'المحددة');
+              }}
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
             >
-              <Trash2 className="w-4 h-4" />
-              <span>حذف الحصص المحددة ({selectedSessionIds.length})</span>
+              <Download className="w-3.5 h-3.5" />
+              <span>تحميل المحدد</span>
             </button>
 
             <button
@@ -714,7 +806,7 @@ export const SchedulingModule: React.FC = () => {
           </button>
 
           <button
-            onClick={handleExport}
+            onClick={() => handleExport(filteredSessions)}
             className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all border border-slate-200 flex items-center gap-1.5"
             title="تصدير جدول الحصص الحالي إلى ملف Excel"
           >
@@ -865,7 +957,33 @@ export const SchedulingModule: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                  <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end flex-wrap">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsExcelImportOpen(true);
+                      }}
+                      className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+                      title={`رفع شيت Excel لحصص يوم ${day.nameAr}`}
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>رفع</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleExport(daySessions, day.nameAr);
+                      }}
+                      className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+                      title={`تحميل جدول يوم ${day.nameAr} كملف Excel`}
+                    >
+                      <Download className="w-3.5 h-3.5 text-blue-600" />
+                      <span>تحميل</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={(e) => {
@@ -905,10 +1023,12 @@ export const SchedulingModule: React.FC = () => {
                             key={session.id}
                             session={session}
                             isSelected={selectedSessionIds.includes(session.id)}
+                            canDelete={canPermanentlyDelete}
                             onToggleSelect={() => toggleSelectSession(session.id)}
                             onDelete={() => setDeletingSessionId(session.id)}
                             onEdit={() => openEditModal(session)}
                             onComplete={() => handleComplete(session)}
+                            onConfirmStatus={() => triggerSessionAlert(session)}
                             onResetSchedule={() => handleResetToScheduled(session)}
                             isCompleting={completingId === session.id}
                           />
@@ -929,7 +1049,28 @@ export const SchedulingModule: React.FC = () => {
               حصص يوم {WEEK_DAYS.find((w) => w.id === selectedDayTab)?.nameAr} ({filteredSessions.length} حصة)
             </h3>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setIsExcelImportOpen(true)}
+                className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                <span>رفع Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleExport(
+                    filteredSessions,
+                    WEEK_DAYS.find((w) => w.id === selectedDayTab)?.nameAr || ''
+                  )
+                }
+                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-600" />
+                <span>تحميل اليوم</span>
+              </button>
               <button
                 onClick={() => openAddModalForDay(selectedDayTab)}
                 className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
@@ -957,10 +1098,12 @@ export const SchedulingModule: React.FC = () => {
                   key={session.id}
                   session={session}
                   isSelected={selectedSessionIds.includes(session.id)}
+                  canDelete={canPermanentlyDelete}
                   onToggleSelect={() => toggleSelectSession(session.id)}
                   onDelete={() => setDeletingSessionId(session.id)}
                   onEdit={() => openEditModal(session)}
                   onComplete={() => handleComplete(session)}
+                  onConfirmStatus={() => triggerSessionAlert(session)}
                   onResetSchedule={() => handleResetToScheduled(session)}
                   isCompleting={completingId === session.id}
                 />
@@ -1085,14 +1228,14 @@ export const SchedulingModule: React.FC = () => {
                       <label className="block text-slate-700 font-bold mb-1">اختر الطالب*</label>
                       <select
                         value={studentId}
-                        onChange={(e) => setStudentId(e.target.value)}
+                        onChange={(e) => handleSelectAddStudent(e.target.value)}
                         className="w-full border border-slate-200 p-2.5 rounded-xl font-bold bg-white text-slate-800"
                       >
                         {db.students.map((s) => {
                           const isNeg = s.remainingSessions < 0;
                           return (
                             <option key={s.id} value={s.id}>
-                              {s.nameAr} ({isNeg ? `رصيد سالب: ${s.remainingSessions} حصة ⚠️` : `متبقي ${s.remainingSessions} حصة`})
+                              {s.nameAr} {s.country ? `[${s.country}]` : ''} ({isNeg ? `رصيد سالب: ${s.remainingSessions} حصة ⚠️` : `متبقي ${s.remainingSessions} حصة`})
                             </option>
                           );
                         })}
@@ -1131,13 +1274,78 @@ export const SchedulingModule: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 12-Hour Time Picker */}
-                  <Time12HPicker
-                    value={startTime}
-                    onChange={setStartTime}
-                    durationMinutes={durationMinutes}
-                    label="موعد الحصة (توقيت 12 ساعة صباحاً/مساءً)"
-                  />
+                  {/* Dual Timezone Section: Egypt Time + Auto/Manual Student Local Time */}
+                  <div className="p-3.5 bg-sky-50/70 rounded-2xl border border-sky-200 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-sky-950 flex items-center gap-1.5">
+                        <Globe className="w-4 h-4 text-sky-600" />
+                        توقيت مصر وتوقيت الطالب (تلقائي مع قابلية التعديل اليدوي)
+                      </span>
+                      {studentTimeManual && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudentTimeManual(false);
+                            setStudentTime(convertEgyptTimeToCountry(startTime, studentCountry));
+                          }}
+                          className="text-[10px] font-bold text-sky-700 bg-white border border-sky-200 px-2 py-0.5 rounded-lg hover:bg-sky-100 flex items-center gap-1"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>إعادة حساب تلقائي</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <Time12HPicker
+                      value={startTime}
+                      onChange={setStartTime}
+                      durationMinutes={durationMinutes}
+                      label="موعد الحصة بتوقيت مصر (الأساسي)"
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-slate-700 font-bold mb-1 text-[11px]">دولة الطالب</label>
+                        <select
+                          value={studentCountry}
+                          onChange={(e) => {
+                            setStudentCountry(e.target.value);
+                            setStudentTimeManual(false);
+                          }}
+                          className="w-full border border-sky-200 p-2 rounded-xl font-bold bg-white text-slate-800 text-xs"
+                        >
+                          {STUDENT_COUNTRIES.map((c) => (
+                            <option key={c.code} value={c.nameAr}>
+                              {c.nameAr}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-700 font-bold mb-1 text-[11px] flex items-center justify-between">
+                          <span>توقيت الطالب ({studentCountry})</span>
+                          <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold ${studentTimeManual ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                            {studentTimeManual ? 'تعديل يدوي' : 'محسوب تلقائياً'}
+                          </span>
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="time"
+                            value={studentTime}
+                            onChange={(e) => {
+                              setStudentTime(e.target.value);
+                              setStudentTimeManual(true);
+                            }}
+                            className="flex-1 border border-sky-200 p-2 rounded-xl font-mono font-bold bg-white text-slate-900 text-xs"
+                          />
+                          <span className="px-2 py-2 bg-white border border-sky-200 rounded-xl font-bold text-sky-900 text-[11px] shrink-0">
+                            {formatTime12H(studentTime)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
 
                   {/* Microsoft Teams Link */}
                   <div>
@@ -1201,7 +1409,7 @@ export const SchedulingModule: React.FC = () => {
                         className="p-2.5 bg-white rounded-xl border border-slate-200/90 shadow-2xs text-[11px] space-y-1 hover:border-blue-300 transition-colors"
                       >
                         <div className="flex items-center justify-between font-mono font-bold text-blue-800 text-[10px]">
-                          <span>{formatTime12H(s.startTime)} - {formatTime12H(s.endTime)}</span>
+                          <span>مصر: {formatTime12H(s.egyptTime || s.startTime)}</span>
                           <span className={`px-1.5 py-0.2 rounded text-[9px] font-sans ${
                             s.status === 'completed'
                               ? 'bg-emerald-100 text-emerald-800'
@@ -1210,6 +1418,11 @@ export const SchedulingModule: React.FC = () => {
                             {s.status === 'completed' ? 'مكتملة' : 'مجدولة'}
                           </span>
                         </div>
+                        {s.studentTime && (
+                          <div className="text-[10px] font-bold text-sky-700">
+                            {s.studentCountry || 'الطالب'}: {formatTime12H(s.studentTime)}
+                          </div>
+                        )}
                         <div className="font-bold text-slate-900 truncate">
                           الطالب: {s.studentNameAr}
                         </div>
@@ -1296,12 +1509,12 @@ export const SchedulingModule: React.FC = () => {
                     <label className="block text-slate-700 font-bold mb-1">الطالب*</label>
                     <select
                       value={editStudentId}
-                      onChange={(e) => setEditStudentId(e.target.value)}
+                      onChange={(e) => handleSelectEditStudent(e.target.value)}
                       className="w-full border border-slate-200 p-2.5 rounded-xl font-bold bg-white text-slate-800"
                     >
                       {db.students.map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.nameAr}
+                          {s.nameAr} {s.country ? `[${s.country}]` : ''}
                         </option>
                       ))}
                     </select>
@@ -1338,13 +1551,78 @@ export const SchedulingModule: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 12-Hour Time Picker */}
-                <Time12HPicker
-                  value={editStartTime}
-                  onChange={setEditStartTime}
-                  durationMinutes={editDurationMinutes}
-                  label="موعد الحصة الجديد (توقيت 12 ساعة)"
-                />
+                {/* Dual Timezone Section in Edit Modal */}
+                <div className="p-3.5 bg-sky-50/70 rounded-2xl border border-sky-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-sky-950 flex items-center gap-1.5">
+                      <Globe className="w-4 h-4 text-sky-600" />
+                      توقيت مصر وتوقيت الطالب
+                    </span>
+                    {editStudentTimeManual && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditStudentTimeManual(false);
+                          setEditStudentTime(convertEgyptTimeToCountry(editStartTime, editStudentCountry));
+                        }}
+                        className="text-[10px] font-bold text-sky-700 bg-white border border-sky-200 px-2 py-0.5 rounded-lg hover:bg-sky-100 flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>إعادة حساب تلقائي</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <Time12HPicker
+                    value={editStartTime}
+                    onChange={setEditStartTime}
+                    durationMinutes={editDurationMinutes}
+                    label="موعد الحصة الجديد (توقيت مصر)"
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1 text-[11px]">دولة الطالب</label>
+                      <select
+                        value={editStudentCountry}
+                        onChange={(e) => {
+                          setEditStudentCountry(e.target.value);
+                          setEditStudentTimeManual(false);
+                        }}
+                        className="w-full border border-sky-200 p-2 rounded-xl font-bold bg-white text-slate-800 text-xs"
+                      >
+                        {STUDENT_COUNTRIES.map((c) => (
+                          <option key={c.code} value={c.nameAr}>
+                            {c.nameAr}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1 text-[11px] flex items-center justify-between">
+                        <span>توقيت الطالب ({editStudentCountry})</span>
+                        <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold ${editStudentTimeManual ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                          {editStudentTimeManual ? 'يدوي' : 'تلقائي'}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="time"
+                          value={editStudentTime}
+                          onChange={(e) => {
+                            setEditStudentTime(e.target.value);
+                            setEditStudentTimeManual(true);
+                          }}
+                          className="flex-1 border border-sky-200 p-2 rounded-xl font-mono font-bold bg-white text-slate-900 text-xs"
+                        />
+                        <span className="px-2 py-2 bg-white border border-sky-200 rounded-xl font-bold text-sky-900 text-[11px] shrink-0">
+                          {formatTime12H(editStudentTime)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">رابط Microsoft Teams</label>
@@ -1454,13 +1732,15 @@ export const SchedulingModule: React.FC = () => {
 const SessionCard: React.FC<{
   session: any;
   isSelected?: boolean;
+  canDelete?: boolean;
   onToggleSelect?: () => void;
   onDelete: () => void;
   onEdit?: () => void;
   onComplete: () => void;
+  onConfirmStatus?: () => void;
   onResetSchedule?: () => void;
   isCompleting?: boolean;
-}> = ({ session, isSelected, onToggleSelect, onDelete, onEdit, onComplete, onResetSchedule, isCompleting }) => {
+}> = ({ session, isSelected, canDelete, onToggleSelect, onDelete, onEdit, onComplete, onConfirmStatus, onResetSchedule, isCompleting }) => {
   const { db, updateDatabaseState } = useApp();
   const dayInfo = getSessionDay(session);
 
@@ -1484,7 +1764,6 @@ const SessionCard: React.FC<{
       setSecondsRemaining(left);
 
       if (left <= 0) {
-        // Automatically reverts back to green scheduled status without clicking!
         updateDatabaseState((draft) => {
           const target = draft.sessions.find((s) => s.id === session.id);
           if (target && target.status === 'completed') {
@@ -1505,6 +1784,10 @@ const SessionCard: React.FC<{
   );
 
   const isStudentNegative = student && typeof student.remainingSessions === 'number' && student.remainingSessions < 0;
+  const egyptTimeValue = session.egyptTime || session.startTime;
+  const resolvedCountry = session.studentCountry || student?.country || 'مصر';
+  const resolvedStudentTime =
+    session.studentTime || convertEgyptTimeToCountry(egyptTimeValue, resolvedCountry);
 
   return (
     <div
@@ -1519,7 +1802,6 @@ const SessionCard: React.FC<{
       <div className="space-y-2">
         <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
-            {/* Multi-Select Checkbox */}
             {onToggleSelect && (
               <button
                 type="button"
@@ -1543,7 +1825,7 @@ const SessionCard: React.FC<{
             </span>
             <span className="font-extrabold text-slate-900 text-xs truncate inline-block">{session.subjectNameAr}</span>
           </div>
-          
+
           <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             <span
               className={`px-1.5 sm:px-2 py-0.5 rounded text-[9px] sm:text-[10px] font-bold ${
@@ -1555,7 +1837,6 @@ const SessionCard: React.FC<{
               {session.status === 'completed' ? 'مكتملة ومسجلة' : 'مجدولة'}
             </span>
 
-            {/* Edit Button */}
             {onEdit && (
               <button
                 type="button"
@@ -1567,23 +1848,38 @@ const SessionCard: React.FC<{
               </button>
             )}
 
-            {/* Delete Button */}
-            <button
-              type="button"
-              onClick={onDelete}
-              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
-              title="إلغاء/حذف الحصة"
-            >
-              <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-            </button>
+            {canDelete && (
+              <button
+                type="button"
+                onClick={onDelete}
+                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
+                title="حذف الحصة نهائياً (مدير النظام الأقصى فقط)"
+              >
+                <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
         <div className="space-y-1.5 text-[10px] sm:text-xs text-slate-700 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+          {/* Dual Timezone Display */}
           <div className="flex items-center justify-between font-mono">
-            <span className="text-slate-400 text-[9px] sm:text-[10px]">الموعد:</span>
+            <span className="text-slate-500 text-[9px] sm:text-[10px] font-sans font-bold">🇪🇬 توقيت مصر:</span>
             <span className="font-bold text-blue-800 text-[10px] sm:text-xs">
-              {formatTime12H(session.startTime)} - {formatTime12H(session.endTime)}
+              {formatTime12H(egyptTimeValue)} - {formatTime12H(session.endTime)}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between font-mono bg-sky-50/80 px-2 py-1 rounded-lg border border-sky-100">
+            <span className="text-sky-800 text-[9px] sm:text-[10px] font-sans font-bold flex items-center gap-1">
+              <Globe className="w-3 h-3 text-sky-600" />
+              <span>توقيت {resolvedCountry}:</span>
+            </span>
+            <span className="font-extrabold text-sky-900 text-[10px] sm:text-xs">
+              {formatTime12H(resolvedStudentTime)}
+              {session.studentTimeManual && (
+                <span className="mr-1 text-[8px] font-sans bg-amber-100 text-amber-800 px-1 rounded">يدوي</span>
+              )}
             </span>
           </div>
 
@@ -1617,69 +1913,84 @@ const SessionCard: React.FC<{
         </div>
       </div>
 
-      <div className="pt-2 mt-2 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 text-xs">
-        {session.meetingUrl ? (
-          <a
-            href={session.meetingUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="flex-1 py-1.5 px-2 rounded-xl bg-indigo-700 text-white font-extrabold text-[10px] sm:text-[11px] hover:bg-indigo-800 transition-colors flex items-center justify-center gap-1 shadow-sm"
-          >
-            <span className="bg-white text-indigo-800 w-3.5 h-3.5 rounded-full flex items-center justify-center font-black text-[8px]">T</span>
-            <span className="truncate">Teams</span>
-          </a>
-        ) : (
-          <span className="text-slate-400 text-[9px] text-center">لا يوجد رابط</span>
-        )}
+      <div className="pt-2 mt-2 border-t border-slate-100 flex flex-col gap-1.5 text-xs">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
+          {session.meetingUrl ? (
+            <a
+              href={session.meetingUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="py-1.5 px-2.5 rounded-xl bg-indigo-700 text-white font-extrabold text-[10px] sm:text-[11px] hover:bg-indigo-800 transition-colors flex items-center justify-center gap-1 shadow-sm"
+            >
+              <span className="bg-white text-indigo-800 w-3.5 h-3.5 rounded-full flex items-center justify-center font-black text-[8px]">T</span>
+              <span className="truncate">Teams</span>
+            </a>
+          ) : (
+            <span className="text-slate-400 text-[9px] text-center">لا يوجد رابط</span>
+          )}
 
-        {session.status === 'scheduled' ? (
-          <button
-            onClick={onComplete}
-            disabled={isCompleting}
-            className="py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-extrabold text-[10px] sm:text-[11px] transition-all flex items-center justify-center gap-1 shadow-sm active:scale-95 cursor-pointer"
-            title="إكمال الحصة واحتسابها للمدرس وخصمها من حصص الطالب وترحيلها لشيت الحضور والغياب"
-          >
-            {isCompleting ? (
-              <>
-                <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>جاري الإكمال...</span>
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="w-3 h-3" />
-                <span>إكمال الحصة</span>
-              </>
-            )}
-          </button>
-        ) : (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 w-full">
-            <span className="py-1 px-2 rounded-lg bg-emerald-100 text-emerald-800 text-[9px] sm:text-[10px] font-extrabold flex items-center justify-center gap-1 shrink-0">
-              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-              <span>محسوبة بالحضور</span>
-            </span>
+          {session.status === 'scheduled' ? (
+            <>
+              <button
+                onClick={onComplete}
+                disabled={isCompleting}
+                className="flex-1 py-1.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-extrabold text-[10px] sm:text-[11px] transition-all flex items-center justify-center gap-1 shadow-sm active:scale-95 cursor-pointer"
+                title="إكمال الحصة واحتسابها للمدرس وخصمها من حصص الطالب وترحيلها لشيت الحضور والغياب"
+              >
+                {isCompleting ? (
+                  <>
+                    <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>جاري الإكمال...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3 h-3" />
+                    <span>إكمال الحصة</span>
+                  </>
+                )}
+              </button>
 
-            {/* Automatic Renewal Badge and Countdown */}
-            <div className="flex-1 flex items-center justify-between sm:justify-end gap-1.5 bg-blue-50/80 border border-blue-200/90 px-2 py-1 rounded-xl text-[9px] sm:text-[10px] text-blue-900 font-bold">
-              <div className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse shrink-0" />
-                <span>تتجدد تلقائياً:</span>
-                <span className="font-mono font-black text-blue-900 bg-white px-1.5 py-0.5 rounded border border-blue-200">
-                  {Math.floor(secondsRemaining / 60)}:{String(secondsRemaining % 60).padStart(2, '0')}
-                </span>
-              </div>
-
-              {onResetSchedule && (
+              {onConfirmStatus && (
                 <button
-                  onClick={onResetSchedule}
-                  className="px-1.5 py-0.5 rounded bg-white hover:bg-blue-100 text-blue-700 text-[9px] font-bold transition-colors border border-blue-200 shrink-0"
-                  title="تجديد موعد الحصة فوراً باللون الأخضر"
+                  type="button"
+                  onClick={onConfirmStatus}
+                  className="py-1.5 px-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-extrabold text-[10px] transition-all flex items-center justify-center gap-1"
+                  title="تسجيل حالة الحصة: تمت / لم تتم (بعذر أو بدون عذر) / مؤجلة لموعد جديد"
                 >
-                  تجديد الآن
+                  <Bell className="w-3 h-3 text-amber-600" />
+                  <span>تأكيد / تأجيل</span>
                 </button>
               )}
+            </>
+          ) : (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 flex-1">
+              <span className="py-1 px-2 rounded-lg bg-emerald-100 text-emerald-800 text-[9px] sm:text-[10px] font-extrabold flex items-center justify-center gap-1 shrink-0">
+                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                <span>محسوبة بالحضور</span>
+              </span>
+
+              <div className="flex-1 flex items-center justify-between sm:justify-end gap-1.5 bg-blue-50/80 border border-blue-200/90 px-2 py-1 rounded-xl text-[9px] sm:text-[10px] text-blue-900 font-bold">
+                <div className="flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse shrink-0" />
+                  <span>تتجدد:</span>
+                  <span className="font-mono font-black text-blue-900 bg-white px-1.5 py-0.5 rounded border border-blue-200">
+                    {Math.floor(secondsRemaining / 60)}:{String(secondsRemaining % 60).padStart(2, '0')}
+                  </span>
+                </div>
+
+                {onResetSchedule && (
+                  <button
+                    onClick={onResetSchedule}
+                    className="px-1.5 py-0.5 rounded bg-white hover:bg-blue-100 text-blue-700 text-[9px] font-bold transition-colors border border-blue-200 shrink-0"
+                    title="تجديد موعد الحصة فوراً باللون الأخضر"
+                  >
+                    تجديد الآن
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

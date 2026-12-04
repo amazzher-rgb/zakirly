@@ -197,3 +197,216 @@ export const PRESET_LESSON_TIMES = [
   { time24: '20:00', label12: '08:00 م', periodName: 'مساءً' },
   { time24: '21:00', label12: '09:00 م', periodName: 'ليلاً' },
 ];
+
+export interface CountryTimezoneOption {
+  code: string;
+  nameAr: string;
+  timeZone: string;
+  fallbackOffsetFromEgypt: number; // hours relative to Egypt if Intl fails
+}
+
+export const STUDENT_COUNTRIES: CountryTimezoneOption[] = [
+  { code: 'EG', nameAr: 'مصر', timeZone: 'Africa/Cairo', fallbackOffsetFromEgypt: 0 },
+  { code: 'SA', nameAr: 'السعودية', timeZone: 'Asia/Riyadh', fallbackOffsetFromEgypt: 1 },
+  { code: 'AE', nameAr: 'الإمارات', timeZone: 'Asia/Dubai', fallbackOffsetFromEgypt: 2 },
+  { code: 'KW', nameAr: 'الكويت', timeZone: 'Asia/Kuwait', fallbackOffsetFromEgypt: 1 },
+  { code: 'QA', nameAr: 'قطر', timeZone: 'Asia/Qatar', fallbackOffsetFromEgypt: 1 },
+  { code: 'BH', nameAr: 'البحرين', timeZone: 'Asia/Bahrain', fallbackOffsetFromEgypt: 1 },
+  { code: 'OM', nameAr: 'سلطنة عمان', timeZone: 'Asia/Muscat', fallbackOffsetFromEgypt: 2 },
+  { code: 'JO', nameAr: 'الأردن', timeZone: 'Asia/Amman', fallbackOffsetFromEgypt: 1 },
+  { code: 'PS', nameAr: 'فلسطين', timeZone: 'Asia/Gaza', fallbackOffsetFromEgypt: 0 },
+  { code: 'LB', nameAr: 'لبنان', timeZone: 'Asia/Beirut', fallbackOffsetFromEgypt: 0 },
+  { code: 'IQ', nameAr: 'العراق', timeZone: 'Asia/Baghdad', fallbackOffsetFromEgypt: 1 },
+  { code: 'SY', nameAr: 'سوريا', timeZone: 'Asia/Damascus', fallbackOffsetFromEgypt: 1 },
+  { code: 'YE', nameAr: 'اليمن', timeZone: 'Asia/Aden', fallbackOffsetFromEgypt: 1 },
+  { code: 'LY', nameAr: 'ليبيا', timeZone: 'Africa/Tripoli', fallbackOffsetFromEgypt: 0 },
+  { code: 'SD', nameAr: 'السودان', timeZone: 'Africa/Khartoum', fallbackOffsetFromEgypt: 0 },
+  { code: 'TN', nameAr: 'تونس', timeZone: 'Africa/Tunis', fallbackOffsetFromEgypt: -1 },
+  { code: 'DZ', nameAr: 'الجزائر', timeZone: 'Africa/Algiers', fallbackOffsetFromEgypt: -1 },
+  { code: 'MA', nameAr: 'المغرب', timeZone: 'Africa/Casablanca', fallbackOffsetFromEgypt: -1 },
+  { code: 'TR', nameAr: 'تركيا', timeZone: 'Europe/Istanbul', fallbackOffsetFromEgypt: 1 },
+  { code: 'GB', nameAr: 'المملكة المتحدة', timeZone: 'Europe/London', fallbackOffsetFromEgypt: -2 },
+  { code: 'DE', nameAr: 'ألمانيا', timeZone: 'Europe/Berlin', fallbackOffsetFromEgypt: -1 },
+  { code: 'FR', nameAr: 'فرنسا', timeZone: 'Europe/Paris', fallbackOffsetFromEgypt: -1 },
+  { code: 'NL', nameAr: 'هولندا', timeZone: 'Europe/Amsterdam', fallbackOffsetFromEgypt: -1 },
+  { code: 'IT', nameAr: 'إيطاليا', timeZone: 'Europe/Rome', fallbackOffsetFromEgypt: -1 },
+  { code: 'US_E', nameAr: 'أمريكا (شرق)', timeZone: 'America/New_York', fallbackOffsetFromEgypt: -7 },
+  { code: 'US_C', nameAr: 'أمريكا (وسط)', timeZone: 'America/Chicago', fallbackOffsetFromEgypt: -8 },
+  { code: 'US_W', nameAr: 'أمريكا (غرب)', timeZone: 'America/Los_Angeles', fallbackOffsetFromEgypt: -10 },
+  { code: 'CA', nameAr: 'كندا (تورونتو)', timeZone: 'America/Toronto', fallbackOffsetFromEgypt: -7 },
+  { code: 'AU', nameAr: 'أستراليا (سيدني)', timeZone: 'Australia/Sydney', fallbackOffsetFromEgypt: 8 },
+];
+
+export function findStudentCountry(countryCodeOrName?: string): CountryTimezoneOption {
+  if (!countryCodeOrName) return STUDENT_COUNTRIES[0];
+  const clean = String(countryCodeOrName).trim().toLowerCase();
+  const found = STUDENT_COUNTRIES.find(
+    (c) =>
+      c.code.toLowerCase() === clean ||
+      c.nameAr.toLowerCase() === clean ||
+      c.nameAr.includes(countryCodeOrName.trim())
+  );
+  return found || STUDENT_COUNTRIES[0];
+}
+
+function getTimeZoneOffsetMinutes(timeZone: string, date: Date = new Date()): number | null {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(date);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value || 0);
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    let hour = get('hour');
+    if (hour === 24) hour = 0;
+    const minute = get('minute');
+    const second = get('second');
+    const asUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+    return Math.round((asUtc - date.getTime()) / 60000);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the live offset in hours between a student's country and Egypt (Africa/Cairo).
+ */
+export function getCountryOffsetFromEgyptHours(countryCodeOrName?: string): number {
+  const country = findStudentCountry(countryCodeOrName);
+  if (country.code === 'EG') return 0;
+  const now = new Date();
+  const cairoMins = getTimeZoneOffsetMinutes('Africa/Cairo', now);
+  const targetMins = getTimeZoneOffsetMinutes(country.timeZone, now);
+  if (cairoMins !== null && targetMins !== null) {
+    return Math.round(((targetMins - cairoMins) / 60) * 2) / 2;
+  }
+  return country.fallbackOffsetFromEgypt;
+}
+
+/**
+ * Converts a 24H Egypt time (HH:mm) to the student's country local time.
+ */
+export function convertEgyptTimeToCountry(
+  egyptTimeStr?: string | null,
+  countryCodeOrName?: string
+): {
+  time24: string;
+  time12: string;
+  dayShift: -1 | 0 | 1;
+  offsetHours: number;
+  countryCode: string;
+  countryNameAr: string;
+} {
+  const country = findStudentCountry(countryCodeOrName);
+  const norm = normalizeTo24H(egyptTimeStr || '17:00');
+  const [h, m] = norm.split(':').map(Number);
+  const offsetHours = getCountryOffsetFromEgyptHours(country.code);
+  const totalMinutes = h * 60 + m + Math.round(offsetHours * 60);
+
+  let dayShift: -1 | 0 | 1 = 0;
+  let wrapped = totalMinutes;
+  if (wrapped < 0) {
+    wrapped += 1440;
+    dayShift = -1;
+  } else if (wrapped >= 1440) {
+    wrapped -= 1440;
+    dayShift = 1;
+  }
+
+  const outH = Math.floor(wrapped / 60) % 24;
+  const outM = wrapped % 60;
+  const time24 = `${String(outH).padStart(2, '0')}:${String(outM).padStart(2, '0')}`;
+  return {
+    time24,
+    time12: formatTime12H(time24),
+    dayShift,
+    offsetHours,
+    countryCode: country.code,
+    countryNameAr: country.nameAr,
+  };
+}
+
+/**
+ * Returns today's YYYY-MM-DD date string strictly in Egypt time (Africa/Cairo).
+ */
+export function getEgyptDateString(date: Date = new Date()): string {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const formatted = formatter.format(date);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+      return formatted;
+    }
+  } catch {}
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Returns current Egypt time in 24-hour HH:mm format and day of week (0=Sun..6=Sat).
+ */
+export function getEgyptNowInfo(date: Date = new Date()): {
+  dateStr: string;
+  time24: string;
+  minutesSinceMidnight: number;
+  dayNum: number;
+} {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Cairo',
+      weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const weekdayMap: Record<string, number> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    let h = Number(get('hour')) || 0;
+    if (h === 24) h = 0;
+    const m = Number(get('minute')) || 0;
+    const dateStr = `${get('year')}-${get('month')}-${get('day')}`;
+    return {
+      dateStr,
+      time24: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+      minutesSinceMidnight: h * 60 + m,
+      dayNum: weekdayMap[get('weekday')] ?? date.getDay(),
+    };
+  } catch {
+    const h = date.getHours();
+    const m = date.getMinutes();
+    return {
+      dateStr: getEgyptDateString(date),
+      time24: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+      minutesSinceMidnight: h * 60 + m,
+      dayNum: date.getDay(),
+    };
+  }
+}
+

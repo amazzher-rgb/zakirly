@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { formatTime12H } from '../utils/timeUtils';
+import { formatTime12H, convertEgyptTimeToCountry, findStudentCountry, getEgyptNowInfo } from '../utils/timeUtils';
+import { exportToExcel } from '../utils/excelExporter';
 import {
   Users,
   GraduationCap,
@@ -11,10 +12,10 @@ import {
   CheckCircle2,
   Sparkles,
   Repeat,
-  ArrowUpRight,
   Clock,
   Play,
-  FileText,
+  Download,
+  Bell,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -23,8 +24,6 @@ import {
   XAxis,
   YAxis,
   Tooltip,
-  BarChart,
-  Bar,
   PieChart,
   Pie,
   Cell,
@@ -33,16 +32,15 @@ import {
 import { getSessionDay } from './SchedulingModule';
 
 export const DashboardModule: React.FC = () => {
-  const { kpis, db, lang, completeSession, convertTrial, processPayment, setActiveModule, currencySymbol } = useApp();
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const { kpis, db, lang, completeSession, triggerSessionAlert, setActiveModule, currencySymbol } = useApp();
   const [completing, setCompleting] = useState(false);
 
-  // Filter today's sessions based on day of week or calendar date
-  const todayStr = new Date().toISOString().split('T')[0];
-  const todayDayNum = new Date().getDay();
+  const egyptNow = getEgyptNowInfo();
+  const todayStr = egyptNow.dateStr;
+  const todayDayNum = egyptNow.dayNum;
   const todaySessions = db.sessions.filter((s) => {
     const dayInfo = getSessionDay(s);
-    return dayInfo.dayNum === todayDayNum || s.date === todayStr;
+    return dayInfo.dayNum === todayDayNum || s.date === todayStr || s.rescheduledToDate === todayStr;
   });
 
   // Subscriptions needing renewal (remaining sessions <= 2)
@@ -305,12 +303,40 @@ export const DashboardModule: React.FC = () => {
             <div className="flex items-center gap-2">
               <Clock className="w-5 h-5 text-blue-600" />
               <h3 className="font-extrabold text-slate-900 text-sm">
-                {lang === 'ar' ? 'جدول حصص اليوم (تأكيد الإكمال الحظي)' : "Today's Live Sessions"}
+                {lang === 'ar' ? 'جدول حصص اليوم (بتوقيت مصر وتوقيت الطالب)' : "Today's Live Sessions"}
               </h3>
             </div>
-            <span className="text-xs font-bold text-slate-500">
-              {todaySessions.length} {lang === 'ar' ? 'حصص مجدولة' : 'sessions'}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-500">
+                {todaySessions.length} {lang === 'ar' ? 'حصص مجدولة' : 'sessions'}
+              </span>
+              <button
+                onClick={() =>
+                  exportToExcel(
+                    todaySessions.map((s) => {
+                      const st = db.students.find((x) => x.id === s.studentId);
+                      const c = findStudentCountry(s.studentCountry || st?.country);
+                      const studentTime = s.studentTime || convertEgyptTimeToCountry(s.egyptTime || s.startTime, c.code).time24;
+                      return {
+                        'اليوم': getSessionDay(s).nameAr,
+                        'الطالب': s.studentNameAr,
+                        'المعلم': s.teacherNameAr,
+                        'المادة': s.subjectNameAr || s.courseTitleAr,
+                        'توقيت مصر': formatTime12H(s.egyptTime || s.startTime),
+                        'توقيت الطالب': `${formatTime12H(studentTime)} (${c.nameAr})`,
+                        'الحالة': s.status,
+                      };
+                    }),
+                    `حصص_اليوم_${todayStr}`,
+                    'حصص اليوم'
+                  )
+                }
+                className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تحميل</span>
+              </button>
+            </div>
           </div>
 
           {todaySessions.length === 0 ? (
@@ -319,28 +345,39 @@ export const DashboardModule: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-3">
-              {todaySessions.map((session) => (
+              {todaySessions.map((session) => {
+                const studentObj = db.students.find((x) => x.id === session.studentId);
+                const countryInfo = findStudentCountry(session.studentCountry || studentObj?.country);
+                const egyptStart = session.egyptTime || session.startTime;
+                const studentStart = session.studentTime || convertEgyptTimeToCountry(egyptStart, countryInfo.code).time24;
+
+                return (
                 <div
                   key={session.id}
                   className="p-3.5 rounded-xl border border-slate-200 hover:border-blue-300 bg-slate-50/50 hover:bg-blue-50/30 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs"
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[10px] font-extrabold border border-blue-100">
                         يوم {getSessionDay(session).nameAr}
                       </span>
-                      <span className="font-extrabold text-slate-900">{session.subjectNameAr}</span>
+                      <span className="font-extrabold text-slate-900">{session.subjectNameAr || session.courseTitleAr}</span>
                       <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-bold">
-                        {formatTime12H(session.startTime)} - {formatTime12H(session.endTime)}
+                        مصر: {formatTime12H(egyptStart)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                        توقيت {countryInfo.nameAr}: {formatTime12H(studentStart)}
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                           session.status === 'completed'
                             ? 'bg-emerald-100 text-emerald-800'
+                            : session.status === 'rescheduled'
+                            ? 'bg-purple-100 text-purple-800'
                             : 'bg-amber-100 text-amber-800'
                         }`}
                       >
-                        {session.status === 'completed' ? 'مكتملة' : 'مجدولة'}
+                        {session.status === 'completed' ? 'مكتملة' : session.status === 'rescheduled' ? 'مؤجلة' : 'مجدولة'}
                       </span>
                     </div>
                     <div className="text-slate-600 flex items-center gap-3 text-[11px]">
@@ -349,7 +386,7 @@ export const DashboardModule: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 self-end sm:self-center">
+                  <div className="flex flex-wrap items-center gap-2 self-end sm:self-center">
                     {session.meetingUrl && (
                       <a
                         href={session.meetingUrl}
@@ -362,19 +399,29 @@ export const DashboardModule: React.FC = () => {
                       </a>
                     )}
 
-                    {session.status === 'scheduled' && (
-                      <button
-                        disabled={completing}
-                        onClick={() => handleQuickCompleteSession(session.id)}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-all flex items-center gap-1"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>إكمال وتأكيد الحضور</span>
-                      </button>
+                    {(session.status === 'scheduled' || session.status === 'rescheduled') && (
+                      <>
+                        <button
+                          onClick={() => triggerSessionAlert(session)}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] transition-all flex items-center gap-1"
+                        >
+                          <Bell className="w-3.5 h-3.5" />
+                          <span>تأكيد / تأجيل</span>
+                        </button>
+                        <button
+                          disabled={completing}
+                          onClick={() => handleQuickCompleteSession(session.id)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-all flex items-center gap-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>إكمال وتأكيد الحضور</span>
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
-              ))}
+              );
+              })}
             </div>
           )}
         </div>

@@ -8,10 +8,29 @@ import {
   Tenant,
   User,
   PaymentInvoice,
+  ScheduledSession,
+  AuditLog,
+  AttendanceStatus,
 } from '../types';
 import { initialDatabaseState } from '../data/initialData';
 import { getCurrencySymbol } from '../utils/currencyUtils';
-import { getAccountingCycle, getCurrentAccountingCycle, AccountingCycle, getTeacherCycleSessions, getTeacherPostCycleSessions, normalizeArabicName, isArabicNameMatch } from '../utils/accountingUtils';
+import {
+  getAccountingCycle,
+  getCurrentAccountingCycle,
+  AccountingCycle,
+  getTeacherCycleSessions,
+  getTeacherPostCycleSessions,
+  getAttendanceImpact,
+  normalizeArabicName,
+  isArabicNameMatch,
+} from '../utils/accountingUtils';
+import {
+  getEgyptDateString,
+  getEgyptNowInfo,
+  convertEgyptTimeToCountry,
+  normalizeTo24H,
+  calculateEndTime,
+} from '../utils/timeUtils';
 import {
   savePermanentState,
   loadPermanentState,
@@ -195,10 +214,47 @@ interface AppContextType {
   reopenAccountingCycle: (month: number, year: number) => Promise<any>;
   updatePayrollAdjustment: (teacherId: string, month: number, year: number, bonus: number, deductions: number, notes?: string) => Promise<any>;
   markAllNotificationsRead: () => void;
-  updateDatabaseState: (updater: (draft: DatabaseState) => void) => void;
+  updateDatabaseState: (
+    updater: (draft: DatabaseState) => void,
+    auditOptions?: {
+      module?: string;
+      actionAr?: string;
+      actionType?: AuditLog['actionType'];
+      allowSystemDeletion?: boolean;
+      skipAutoAudit?: boolean;
+    }
+  ) => void;
   changeUserPassword: (newPassword: string, currentPasswordInput?: string) => Promise<{ success: boolean; error?: string }>;
   resetDatabase: () => Promise<any>;
   importBackup: (backupJson: any) => Promise<any>;
+
+  // Security, Sleep Protection, Super-Admin Delete Guard & Audit Restore
+  canPermanentlyDelete: boolean;
+  isSessionLocked: boolean;
+  sessionLockReason: string;
+  unlockSession: (password: string) => Promise<{ success: boolean; error?: string }>;
+  lockSessionNow: (reason?: string) => void;
+  restoreAuditLogEntry: (logId: string) => { success: boolean; message: string };
+  globalGuardNotice: string | null;
+  clearGlobalGuardNotice: () => void;
+
+  // Mandatory Session Confirmation Alert Queue
+  activeAlertSession: ScheduledSession | null;
+  pendingAlertCount: number;
+  triggerSessionAlert: (session: ScheduledSession) => void;
+  resolveSessionAlert: (payload: {
+    sessionId: string;
+    outcome: 'completed' | 'not_completed' | 'rescheduled';
+    attendanceStatus?: AttendanceStatus;
+    rescheduleDate?: string;
+    rescheduleDayOfWeek?: string;
+    rescheduleDayNameAr?: string;
+    rescheduleDayNum?: number;
+    rescheduleEgyptTime?: string;
+    rescheduleStudentTime?: string;
+    studentTimeManual?: boolean;
+    notes?: string;
+  }) => Promise<void>;
 
   // Realtime Cloud Synchronization & Multi-Device
   isSyncing: boolean;
@@ -218,10 +274,53 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+const IDLE_LOCK_MS = 30 * 60 * 1000; // Lock after 30 minutes of inactivity or sleep
+const SLEEP_JUMP_MS = 15 * 60 * 1000; // Detect device sleep jump >= 15 minutes
+
+const TRACKED_COLLECTIONS: { key: keyof DatabaseState; labelAr: string; module: string }[] = [
+  { key: 'students', labelAr: 'الطلاب', module: 'students' },
+  { key: 'teachers', labelAr: 'المعلمين', module: 'teachers' },
+  { key: 'parents', labelAr: 'أولياء الأمور', module: 'parents' },
+  { key: 'courseSubjects', labelAr: 'المناهج والدورات', module: 'courses' },
+  { key: 'subscriptions', labelAr: 'الاشتراكات والباقات', module: 'subscriptions' },
+  { key: 'sessions', labelAr: 'جدول الحصص', module: 'scheduling' },
+  { key: 'attendance', labelAr: 'سجل الحضور والغياب', module: 'attendance' },
+  { key: 'invoices', labelAr: 'الفواتير والمالية', module: 'finance' },
+  { key: 'payrolls', labelAr: 'مسير الرواتب', module: 'payroll' },
+  { key: 'trialLessons', labelAr: 'الحصص التجريبية', module: 'trial_lessons' },
+  { key: 'users', labelAr: 'حسابات المستخدمين', module: 'user_management' },
+];
+
+const ARABIC_DAY_BY_NUM: Record<number, { id: string; ar: string }> = {
+  0: { id: 'sunday', ar: 'الأحد' },
+  1: { id: 'monday', ar: 'الإثنين' },
+  2: { id: 'tuesday', ar: 'الثلاثاء' },
+  3: { id: 'wednesday', ar: 'الأربعاء' },
+  4: { id: 'thursday', ar: 'الخميس' },
+  5: { id: 'friday', ar: 'الجمعة' },
+  6: { id: 'saturday', ar: 'السبت' },
+};
+
+function getEntityDisplayLabel(item: any): string {
+  if (!item) return 'عنصر';
+  return (
+    item.nameAr ||
+    item.studentNameAr ||
+    item.teacherNameAr ||
+    item.titleAr ||
+    item.invoiceNumber ||
+    item.code ||
+    item.email ||
+    item.id ||
+    'عنصر'
+  );
+}
+
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  // Session-scoped auth: closing & reopening the browser/tab requires fresh login to prevent stale sleep sessions
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
-      const saved = localStorage.getItem('zakirly_user_v2');
+      const saved = sessionStorage.getItem('zakirly_session_user_v3');
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -230,8 +329,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     try {
-      const savedAuth = localStorage.getItem('zakirly_auth_v2');
-      const savedUser = localStorage.getItem('zakirly_user_v2');
+      const savedAuth = sessionStorage.getItem('zakirly_session_auth_v3');
+      const savedUser = sessionStorage.getItem('zakirly_session_user_v3');
       return savedAuth === 'true' && savedUser !== null;
     } catch {
       return false;
@@ -240,7 +339,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [role, setRole] = useState<UserRole>(() => {
     try {
-      const savedRole = localStorage.getItem('zakirly_role_v2');
+      const savedRole = sessionStorage.getItem('zakirly_session_role_v3');
       if (savedRole === 'academic_director') return 'director_curriculum';
       if (savedRole === 'administrative_director') return 'director_courses';
       return (savedRole as UserRole) || 'super_admin';
@@ -252,7 +351,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
   const [activeTenantId, setActiveTenantId] = useState<string>(() => {
     try {
-      const savedRole = localStorage.getItem('zakirly_role_v2');
+      const savedRole = sessionStorage.getItem('zakirly_session_role_v3');
       if (savedRole === 'director_courses' || savedRole === 'supervisor_courses' || savedRole === 'administrative_director') {
         return 'tenant-zakirly-courses';
       }
@@ -260,20 +359,39 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return 'tenant-zakirly-curriculum';
   });
 
-  // Save auth state changes to localStorage
+  // Sleep & idle session protection state
+  const [isSessionLocked, setIsSessionLocked] = useState<boolean>(false);
+  const [sessionLockReason, setSessionLockReason] = useState<string>('');
+  const [globalGuardNotice, setGlobalGuardNotice] = useState<string | null>(null);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const lastHeartbeatAtRef = useRef<number>(Date.now());
+  const hiddenAtRef = useRef<number | null>(null);
+  const isSessionLockedRef = useRef<boolean>(false);
+  const [manualAlertSessionId, setManualAlertSessionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    isSessionLockedRef.current = isSessionLocked;
+  }, [isSessionLocked]);
+
+  // Save active auth state ONLY in sessionStorage (clears on browser/tab close -> forces fresh login on reopen)
   useEffect(() => {
     try {
+      // Remove legacy persistent localStorage login flags so reopening always requires login
+      localStorage.removeItem('zakirly_auth_v2');
+      localStorage.removeItem('zakirly_user_v2');
+      localStorage.removeItem('zakirly_role_v2');
+
       if (isAuthenticated && currentUser) {
-        localStorage.setItem('zakirly_auth_v2', 'true');
-        localStorage.setItem('zakirly_user_v2', JSON.stringify(currentUser));
-        localStorage.setItem('zakirly_role_v2', role);
+        sessionStorage.setItem('zakirly_session_auth_v3', 'true');
+        sessionStorage.setItem('zakirly_session_user_v3', JSON.stringify(currentUser));
+        sessionStorage.setItem('zakirly_session_role_v3', role);
       } else {
-        localStorage.removeItem('zakirly_auth_v2');
-        localStorage.removeItem('zakirly_user_v2');
-        localStorage.removeItem('zakirly_role_v2');
+        sessionStorage.removeItem('zakirly_session_auth_v3');
+        sessionStorage.removeItem('zakirly_session_user_v3');
+        sessionStorage.removeItem('zakirly_session_role_v3');
       }
     } catch (e) {
-      console.warn('Failed to save auth to localStorage', e);
+      console.warn('Failed to save session auth', e);
     }
   }, [isAuthenticated, currentUser, role]);
 
@@ -648,10 +766,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const logout = () => {
     try {
+      sessionStorage.removeItem('zakirly_session_auth_v3');
+      sessionStorage.removeItem('zakirly_session_user_v3');
+      sessionStorage.removeItem('zakirly_session_role_v3');
       localStorage.removeItem('zakirly_auth_v2');
       localStorage.removeItem('zakirly_user_v2');
       localStorage.removeItem('zakirly_role_v2');
     } catch (e) {}
+    setIsSessionLocked(false);
+    setSessionLockReason('');
+    setManualAlertSessionId(null);
     setIsAuthenticated(false);
     setCurrentUser(null);
   };
@@ -690,12 +814,84 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [kpis, setKpis] = useState<SystemKPIs>(computeLocalKPIs(initialDatabaseState));
 
-  const currentVersionRef = useRef<number>(0);
+  const currentVersionRef = useRef<number>(Number((db as any)?.dataVersion) || 1);
   const lastSyncedUpdatedAtRef = useRef<string>('');
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const isSyncingRef = useRef<boolean>(false);
+  const pendingSavesRef = useRef<number>(0);
+  const lastLocalMutationAtRef = useRef<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [cloudDbStatus, setCloudDbStatus] = useState<any>(null);
+
+  const canPermanentlyDelete = role === 'super_admin';
+
+  const lockSessionNow = (reason?: string) => {
+    if (!isAuthenticated) return;
+    setSessionLockReason(
+      reason ||
+        'توقف النشاط لفترة طويلة أو دخل الجهاز في وضع السكون. منعاً لعدم حفظ البيانات، يرجى تأكيد الدخول وتحديث النظام أولاً.'
+    );
+    setIsSessionLocked(true);
+  };
+
+  // Monitor user activity and device sleep / long tab backgrounding
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    lastActivityAtRef.current = Date.now();
+    lastHeartbeatAtRef.current = Date.now();
+
+    const markActivity = () => {
+      if (!isSessionLockedRef.current) {
+        lastActivityAtRef.current = Date.now();
+      }
+    };
+
+    const handleVisibilitySleepCheck = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (hiddenAtRef.current && now - hiddenAtRef.current >= SLEEP_JUMP_MS) {
+          lockSessionNow(
+            'عاد الجهاز من وضع السكون أو التوقف لفترة طويلة. تم إيقاف التعديل تلقائياً لحماية بياناتك — يرجى إعادة تأكيد الدخول لتحديث السحابة.'
+          );
+        }
+        hiddenAtRef.current = null;
+      }
+    };
+
+    const sleepMonitorInterval = setInterval(() => {
+      const now = Date.now();
+      const heartbeatGap = now - lastHeartbeatAtRef.current;
+      lastHeartbeatAtRef.current = now;
+
+      if (heartbeatGap >= SLEEP_JUMP_MS) {
+        lockSessionNow(
+          'تم اكتشاف دخول النظام في وضع السكون (Sleep). لا يمكن تسجيل أي بيانات جديدة قبل إعادة تأكيد الدخول وتحديث البيانات.'
+        );
+        return;
+      }
+
+      if (!isSessionLockedRef.current && now - lastActivityAtRef.current >= IDLE_LOCK_MS) {
+        lockSessionNow(
+          'تجاوزت مدة التوقف عن العمل 30 دقيقة. يرجى إعادة إدخال كلمة المرور وتحديث البيانات لضمان الحفظ السليم.'
+        );
+      }
+    }, 15000);
+
+    window.addEventListener('pointerdown', markActivity, { passive: true });
+    window.addEventListener('keydown', markActivity, { passive: true });
+    window.addEventListener('scroll', markActivity, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibilitySleepCheck);
+
+    return () => {
+      clearInterval(sleepMonitorInterval);
+      window.removeEventListener('pointerdown', markActivity);
+      window.removeEventListener('keydown', markActivity);
+      window.removeEventListener('scroll', markActivity);
+      document.removeEventListener('visibilitychange', handleVisibilitySleepCheck);
+    };
+  }, [isAuthenticated]);
 
   const refreshCloudDbStatus = async () => {
     try {
@@ -741,12 +937,178 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     refreshCloudDbStatus();
   }, []);
 
-  const updateDatabaseState = (updater: (draft: DatabaseState) => void) => {
+  const updateDatabaseState = (
+    updater: (draft: DatabaseState) => void,
+    auditOptions?: {
+      module?: string;
+      actionAr?: string;
+      actionType?: AuditLog['actionType'];
+      allowSystemDeletion?: boolean;
+      skipAutoAudit?: boolean;
+    }
+  ) => {
+    // Hard-block all writes if session is asleep/locked so no user ever enters data that fails to save!
+    if (isSessionLockedRef.current) {
+      setGlobalGuardNotice('الجلسة مقفلة بسبب وضع السكون. يرجى إعادة تأكيد الدخول وتحديث النظام قبل الحفظ.');
+      return;
+    }
+
+    lastActivityAtRef.current = Date.now();
+    lastLocalMutationAtRef.current = Date.now();
+
     setDb((prevDb) => {
       const nextDb: DatabaseState = JSON.parse(JSON.stringify(prevDb));
       updater(nextDb);
+
+      // 1. Enforce Super-Admin-Only Permanent Deletion across all tracked collections
+      let blockedUnauthorizedDelete = false;
+      if (role !== 'super_admin' && !auditOptions?.allowSystemDeletion) {
+        TRACKED_COLLECTIONS.forEach(({ key }) => {
+          const prevArr = Array.isArray((prevDb as any)[key]) ? (prevDb as any)[key] : [];
+          const nextArr = Array.isArray((nextDb as any)[key]) ? (nextDb as any)[key] : [];
+          const nextIds = new Set(nextArr.map((item: any) => item?.id).filter(Boolean));
+          const removedItems = prevArr.filter((item: any) => item?.id && !nextIds.has(item.id));
+          if (removedItems.length > 0) {
+            blockedUnauthorizedDelete = true;
+            // Restore removed items so non-super-admins can NEVER permanently delete records
+            (nextDb as any)[key] = [...nextArr, ...removedItems];
+          }
+        });
+      }
+
+      if (blockedUnauthorizedDelete) {
+        setGlobalGuardNotice('الحذف النهائي للبيانات مسموح فقط لمدير النظام الأقصى (Super Admin). لم يتم حذف السجل.');
+      }
+
+      // 2. Real-time Automatic Audit Logging with Before/After Snapshots for instant Restore
+      if (!auditOptions?.skipAutoAudit) {
+        const actorName =
+          currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام';
+        const actorEmail = currentUser?.email || '';
+        const nowIso = new Date().toISOString();
+        const generatedLogs: AuditLog[] = [];
+
+        TRACKED_COLLECTIONS.forEach(({ key, labelAr, module: colModule }) => {
+          const prevArr: any[] = Array.isArray((prevDb as any)[key]) ? (prevDb as any)[key] : [];
+          const nextArr: any[] = Array.isArray((nextDb as any)[key]) ? (nextDb as any)[key] : [];
+
+          const prevMap = new Map<string, any>();
+          prevArr.forEach((item) => {
+            if (item && item.id) prevMap.set(item.id, item);
+          });
+          const nextMap = new Map<string, any>();
+          nextArr.forEach((item) => {
+            if (item && item.id) nextMap.set(item.id, item);
+          });
+
+          const createdItems: any[] = [];
+          const updatedPairs: { before: any; after: any }[] = [];
+          const deletedItems: any[] = [];
+
+          nextMap.forEach((afterItem, id) => {
+            const beforeItem = prevMap.get(id);
+            if (!beforeItem) {
+              createdItems.push(afterItem);
+            } else if (JSON.stringify(beforeItem) !== JSON.stringify(afterItem)) {
+              updatedPairs.push({ before: beforeItem, after: afterItem });
+            }
+          });
+
+          prevMap.forEach((beforeItem, id) => {
+            if (!nextMap.has(id)) {
+              deletedItems.push(beforeItem);
+            }
+          });
+
+          // If bulk operation (> 10 items in one collection), summarize cleanly while still keeping snapshots for small ops
+          if (createdItems.length > 10) {
+            generatedLogs.push({
+              id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              tenantId: activeTenantId,
+              userName: actorName,
+              userEmail: actorEmail,
+              userRole: role,
+              actionType: auditOptions?.actionType || 'import',
+              actionAr: auditOptions?.actionAr || `إضافة / استيراد جماعي في ${labelAr}`,
+              actionEn: `Bulk create/import in ${String(key)}`,
+              module: auditOptions?.module || colModule,
+              details: `تمت إضافة ${createdItems.length} سجل جديد في قائمة ${labelAr}`,
+              timestamp: nowIso,
+              ip: 'client-web',
+              entityCollection: key,
+            });
+          } else {
+            createdItems.forEach((item) => {
+              generatedLogs.push({
+                id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                tenantId: item.tenantId || activeTenantId,
+                userName: actorName,
+                userEmail: actorEmail,
+                userRole: role,
+                actionType: auditOptions?.actionType || 'create',
+                actionAr: auditOptions?.actionAr || `إضافة سجل جديد في ${labelAr}`,
+                actionEn: `Created record in ${String(key)}`,
+                module: auditOptions?.module || colModule,
+                details: `تمت إضافة [${getEntityDisplayLabel(item)}] في ${labelAr}`,
+                timestamp: nowIso,
+                ip: 'client-web',
+                entityCollection: key,
+                entityId: item.id,
+                afterSnapshot: item,
+              });
+            });
+          }
+
+          updatedPairs.slice(0, 12).forEach(({ before, after }) => {
+            generatedLogs.push({
+              id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              tenantId: after.tenantId || before.tenantId || activeTenantId,
+              userName: actorName,
+              userEmail: actorEmail,
+              userRole: role,
+              actionType: auditOptions?.actionType || 'update',
+              actionAr: auditOptions?.actionAr || `تعديل بيانات في ${labelAr}`,
+              actionEn: `Updated record in ${String(key)}`,
+              module: auditOptions?.module || colModule,
+              details: `تم تعديل بيانات [${getEntityDisplayLabel(after)}] في ${labelAr}`,
+              timestamp: nowIso,
+              ip: 'client-web',
+              entityCollection: key,
+              entityId: after.id,
+              beforeSnapshot: before,
+              afterSnapshot: after,
+            });
+          });
+
+          deletedItems.slice(0, 15).forEach((item) => {
+            generatedLogs.push({
+              id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              tenantId: item.tenantId || activeTenantId,
+              userName: actorName,
+              userEmail: actorEmail,
+              userRole: role,
+              actionType: 'delete',
+              actionAr: auditOptions?.actionAr || `حذف سجل من ${labelAr}`,
+              actionEn: `Deleted record from ${String(key)}`,
+              module: auditOptions?.module || colModule,
+              details: `تم حذف [${getEntityDisplayLabel(item)}] من ${labelAr} (متاح للاسترجاع)`,
+              timestamp: nowIso,
+              ip: 'client-web',
+              entityCollection: key,
+              entityId: item.id,
+              beforeSnapshot: item,
+            });
+          });
+        });
+
+        if (generatedLogs.length > 0) {
+          if (!Array.isArray(nextDb.auditLogs)) nextDb.auditLogs = [];
+          nextDb.auditLogs = [...generatedLogs, ...nextDb.auditLogs].slice(0, 500);
+        }
+      }
+
       (nextDb as any)._userModified = true;
-      const newVersion = (Number((prevDb as any).dataVersion) || currentVersionRef.current || 1) + 1;
+      const newVersion = Math.max(Number((prevDb as any).dataVersion) || 1, currentVersionRef.current || 1) + 1;
       (nextDb as any).dataVersion = newVersion;
       (nextDb as any).lastSavedAt = new Date().toISOString();
       currentVersionRef.current = newVersion;
@@ -763,24 +1125,28 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         });
       } catch {}
 
-      // 1. Save directly to Neon over HTTPS (Works across Laptop, Mobile & GitHub Pages instantly!)
-      saveDirectToNeon(nextDb).then((r) => {
-        if (r.success) {
-          setIsRealtimeConnected(true);
-          if (r.updatedAt) {
-            lastSyncedUpdatedAtRef.current = r.updatedAt;
+      // 1. Save directly to Neon over HTTPS with in-flight guard so polls never overwrite local edits!
+      pendingSavesRef.current += 1;
+      saveDirectToNeon(nextDb)
+        .then((r) => {
+          if (r.success) {
+            setIsRealtimeConnected(true);
+            if (r.updatedAt) {
+              lastSyncedUpdatedAtRef.current = r.updatedAt;
+            }
+            if (r.version) {
+              currentVersionRef.current = Math.max(currentVersionRef.current, r.version);
+            }
           }
-          if (r.version) {
-            currentVersionRef.current = Math.max(currentVersionRef.current, r.version);
-            (nextDb as any).dataVersion = r.version;
-            savePermanentState(nextDb);
-          }
-        }
-      }).catch((err) => {
-        console.warn('[Neon Direct] Background save error:', err);
-      });
+        })
+        .catch((err) => {
+          console.warn('[Neon Direct] Background save error:', err);
+        })
+        .finally(() => {
+          pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+        });
 
-      // 2. Also notify the Express backend server (for SSE broadcast to any desktop clients)
+      // 2. Also notify the Express backend server (for SSE broadcast)
       syncStateApi(nextDb, currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام')
         .then((res) => {
           if (res && res.version) {
@@ -793,14 +1159,85 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
   };
 
-  // Authoritative Cloud Database Synchronization across all devices (laptop, mobile, tablet)
+  // Restore any deleted or modified item directly from Audit Log snapshot
+  const restoreAuditLogEntry = (logId: string): { success: boolean; message: string } => {
+    const targetLog = (db.auditLogs || []).find((l) => l.id === logId);
+    if (!targetLog) {
+      return { success: false, message: 'لم يتم العثور على سجل العملية المطلوب.' };
+    }
+    if (!targetLog.entityCollection || (!targetLog.beforeSnapshot && targetLog.actionType !== 'create')) {
+      return { success: false, message: 'هذا السجل لا يحتوي على نسخة سابقة قابلة للاسترجاع.' };
+    }
+
+    const colKey = targetLog.entityCollection;
+    let message = 'تم استرجاع البيانات بنجاح وإعادتها للقائمة.';
+
+    updateDatabaseState(
+      (draft) => {
+        const arr: any[] = Array.isArray((draft as any)[colKey]) ? (draft as any)[colKey] : [];
+        if (targetLog.actionType === 'delete' && targetLog.beforeSnapshot) {
+          const snap = JSON.parse(JSON.stringify(targetLog.beforeSnapshot));
+          const existsIdx = arr.findIndex((i) => i.id === snap.id);
+          if (existsIdx === -1) {
+            arr.unshift(snap);
+          } else {
+            arr[existsIdx] = snap;
+          }
+          message = `تم استرجاع السجل المحذوف [${getEntityDisplayLabel(snap)}] بنجاح!`;
+        } else if (targetLog.actionType === 'update' && targetLog.beforeSnapshot) {
+          const snap = JSON.parse(JSON.stringify(targetLog.beforeSnapshot));
+          const idx = arr.findIndex((i) => i.id === snap.id);
+          if (idx !== -1) {
+            arr[idx] = snap;
+          } else {
+            arr.unshift(snap);
+          }
+          message = `تم التراجع واسترجاع النسخة السابقة من [${getEntityDisplayLabel(snap)}] بنجاح!`;
+        } else if (targetLog.actionType === 'create' && targetLog.entityId && role === 'super_admin') {
+          const idx = arr.findIndex((i) => i.id === targetLog.entityId);
+          if (idx !== -1) arr.splice(idx, 1);
+          message = 'تم التراجع عن الإضافة بنجاح!';
+        }
+
+        // Mark log as restored
+        const logEntry = (draft.auditLogs || []).find((l) => l.id === logId);
+        if (logEntry) {
+          logEntry.restored = true;
+          logEntry.restoredAt = new Date().toISOString();
+          logEntry.restoredBy = currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr;
+        }
+
+        // Append explicit restore audit entry
+        draft.auditLogs.unshift({
+          id: `log-restore-${Date.now()}`,
+          tenantId: targetLog.tenantId || activeTenantId,
+          userName: currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'المستخدم',
+          userEmail: currentUser?.email || '',
+          userRole: role,
+          actionType: 'restore',
+          actionAr: 'استرجاع بيانات من سجل العمليات',
+          actionEn: 'Restored record from audit log',
+          module: targetLog.module,
+          details: `${message} (مرجع العملية: ${targetLog.actionAr})`,
+          timestamp: new Date().toISOString(),
+          ip: 'client-web',
+          entityCollection: colKey,
+          entityId: targetLog.entityId,
+        });
+      },
+      { skipAutoAudit: true, allowSystemDeletion: role === 'super_admin' }
+    );
+
+    return { success: true, message };
+  };
+
+  // Authoritative Cloud Database Synchronization across all devices (with strict write-race protection!)
   const reloadData = async () => {
-    if (isSyncingRef.current) return;
+    if (isSyncingRef.current || pendingSavesRef.current > 0) return;
     try {
       isSyncingRef.current = true;
       setIsSyncing(true);
 
-      // 1. Gather local browser storage layers
       const localDb = loadPermanentState();
       let effectiveClientDb = localDb;
       try {
@@ -810,8 +1247,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
       } catch {}
 
-      // 2. Fetch authoritative cloud database state:
-      // First attempt direct query to Neon (Guaranteed to work everywhere, including mobile and GitHub Pages)
       let activeDb: DatabaseState | null = null;
       let activeVer = 0;
 
@@ -823,7 +1258,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           lastSyncedUpdatedAtRef.current = neonRes.updatedAt;
         }
       } else {
-        // Fallback to Express backend server
         try {
           const data = await fetchState();
           if (data && data.db && Array.isArray(data.db.students) && Array.isArray(data.db.teachers)) {
@@ -836,8 +1270,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         } catch {}
       }
 
+      // Guard: if a local save started while we were fetching, DO NOT overwrite local state!
+      if (pendingSavesRef.current > 0 || Date.now() - lastLocalMutationAtRef.current < 3500) {
+        return;
+      }
+
       if (activeDb) {
-        // Cloud database is the single authoritative source of truth across all devices!
         setDb(activeDb);
         setKpis(computeLocalKPIs(activeDb));
         savePermanentState(activeDb);
@@ -846,7 +1284,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         setIsRealtimeConnected(true);
       } else {
-        // Fallback to offline local copy
         setDb(effectiveClientDb);
         setKpis(computeLocalKPIs(effectiveClientDb));
       }
@@ -861,6 +1298,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const unlockSession = async (password: string): Promise<{ success: boolean; error?: string }> => {
+    const trimmed = (password || '').trim();
+    if (!trimmed) {
+      return { success: false, error: 'يرجى إدخال كلمة المرور أولاً.' };
+    }
+    const matchingUser = (db.users || []).find(
+      (u) =>
+        (currentUser?.id && u.id === currentUser.id) ||
+        (currentUser?.email && u.email.toLowerCase() === currentUser.email.toLowerCase())
+    );
+    const expected =
+      matchingUser?.password ||
+      currentUser?.password ||
+      (role === 'super_admin' ? 'admin123' : '123456');
+
+    if (trimmed !== expected) {
+      return { success: false, error: 'كلمة المرور غير صحيحة. يرجى المحاولة مرة أخرى.' };
+    }
+
+    // Refresh latest state from cloud BEFORE unlocking writes so user sees fresh data!
+    await reloadData();
+    lastActivityAtRef.current = Date.now();
+    lastHeartbeatAtRef.current = Date.now();
+    hiddenAtRef.current = null;
+    setIsSessionLocked(false);
+    setSessionLockReason('');
+    return { success: true };
+  };
+
   useEffect(() => {
     // 1. Setup cross-tab BroadcastChannel for 0ms sync across tabs on same device
     if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
@@ -868,6 +1334,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const channel = new BroadcastChannel('zakirly_cross_tab_sync');
         broadcastChannelRef.current = channel;
         channel.onmessage = (event) => {
+          if (pendingSavesRef.current > 0) return;
           if (event.data?.type === 'CROSS_TAB_SYNC' && event.data?.db) {
             const incomingDb = event.data.db;
             const incomingVer = Number(event.data.version) || Number((incomingDb as any)?.dataVersion) || 1;
@@ -894,80 +1361,67 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setIsRealtimeConnected(true);
         return;
       }
+      if (pendingSavesRef.current > 0 || Date.now() - lastLocalMutationAtRef.current < 4500) {
+        return;
+      }
 
       if (event.payload && Array.isArray(event.payload.students) && Array.isArray(event.payload.teachers)) {
-        setDb(event.payload);
-        setKpis(computeLocalKPIs(event.payload));
-        savePermanentState(event.payload);
-        if (event.version) {
-          currentVersionRef.current = event.version;
+        const incomingVer = Number(event.version) || Number((event.payload as any)?.dataVersion) || 0;
+        if (incomingVer > currentVersionRef.current) {
+          currentVersionRef.current = incomingVer;
+          setDb(event.payload);
+          setKpis(computeLocalKPIs(event.payload));
+          savePermanentState(event.payload);
         }
         return;
       }
 
-      reloadData();
+      if (event.version && Number(event.version) > currentVersionRef.current) {
+        reloadData();
+      }
     });
 
-    // 4. Ultra-fast multi-device polling: checks Neon version directly every 1.5 seconds
+    // 4. Safe multi-device polling: ONLY reloads if cloud version is STRICTLY higher than local version and no write is in flight!
     const pollInterval = setInterval(async () => {
       try {
-        if (isSyncingRef.current) return;
-        // Check direct Neon version (ultra-lightweight scalar query)
+        if (
+          isSyncingRef.current ||
+          pendingSavesRef.current > 0 ||
+          isSessionLockedRef.current ||
+          Date.now() - lastLocalMutationAtRef.current < 5000
+        ) {
+          return;
+        }
         const neonVer = await checkNeonVersion();
-        if (neonVer.success) {
-          const hasNewerVersion = Number(neonVer.version) > currentVersionRef.current;
-          const hasNewerTimestamp = Boolean(
-            neonVer.updatedAt &&
-            lastSyncedUpdatedAtRef.current &&
-            neonVer.updatedAt !== lastSyncedUpdatedAtRef.current
-          );
-
-          if (hasNewerVersion || hasNewerTimestamp) {
-            console.info(`[Zakirly] Neon cloud change detected (ver: ${neonVer.version}, current: ${currentVersionRef.current}), syncing...`);
-            reloadData();
-            return;
-          }
+        if (neonVer.success && Number(neonVer.version) > currentVersionRef.current) {
+          reloadData();
+          return;
         }
 
-        // Also check Express server version if present
         const v = await fetchServerVersion();
-        if (v && v.version > currentVersionRef.current) {
+        if (v && Number(v.version) > currentVersionRef.current) {
           reloadData();
         }
       } catch {}
-    }, 1500);
+    }, 3000);
 
-    // 5. Instant sync when mobile phone is unlocked, tab focused, or touched
     const handleFocus = () => {
-      reloadData();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        reloadData();
-      }
-    };
-
-    let lastTouchCheck = 0;
-    const handleTouchOrClick = () => {
-      const now = Date.now();
-      if (now - lastTouchCheck > 2500) {
-        lastTouchCheck = now;
-        checkNeonVersion().then((neonVer) => {
-          if (neonVer.success) {
-            if (
-              Number(neonVer.version) > currentVersionRef.current ||
-              (neonVer.updatedAt && lastSyncedUpdatedAtRef.current && neonVer.updatedAt !== lastSyncedUpdatedAtRef.current)
-            ) {
+      if (
+        !isSessionLockedRef.current &&
+        pendingSavesRef.current === 0 &&
+        Date.now() - lastLocalMutationAtRef.current > 5000
+      ) {
+        checkNeonVersion()
+          .then((neonVer) => {
+            if (neonVer.success && Number(neonVer.version) > currentVersionRef.current) {
               reloadData();
             }
-          }
-        }).catch(() => {});
+          })
+          .catch(() => {});
       }
     };
 
     window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pointerdown', handleTouchOrClick, { passive: true });
 
     return () => {
       unsubscribe();
@@ -978,8 +1432,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         } catch {}
       }
       window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pointerdown', handleTouchOrClick);
     };
   }, []);
 
@@ -989,377 +1441,391 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     document.documentElement.lang = lang;
   }, [lang]);
 
-  // Action Dispatchers
+  // Action Dispatchers — Executed authoritatively through updateDatabaseState so Neon + Server + Local + Audit Log stay 100% in sync
   const completeSession = async (sessionId: string, attendanceStatus?: string, notes?: string, sessionData?: any) => {
-    const currentSess = sessionData || db.sessions.find((s) => s.id === sessionId);
-
-    try {
-      const res = await completeSessionWorkflow({
-        sessionId,
-        attendanceStatus,
-        notes,
-        performedBy: ROLE_DEFINITIONS[role]?.titleAr || 'المشرف الأكاديمي',
-        sessionData: currentSess,
-      });
-      if (res && res.success && res.db) {
-        setDb(res.db);
-        if (res.kpis) setKpis(res.kpis);
-        savePermanentState(res.db);
-        saveDirectToNeon(res.db).catch(() => {});
-        return res;
-      }
-    } catch (e) {
-      console.warn('API error in completeSession, fallback to client execution', e);
+    if (isSessionLockedRef.current) {
+      return { success: false, message: 'الجلسة مقفلة بسبب السكون، يرجى إعادة تأكيد الدخول أولاً.' };
     }
-
-    // Local fallback execution
+    const currentSess = sessionData || db.sessions.find((s) => s.id === sessionId);
     let completionResult: any = { success: true };
-    const todayDate = new Date().toISOString().split('T')[0];
+    const todayDate = getEgyptDateString();
+    const effectiveStatus = (attendanceStatus || 'present') as AttendanceStatus;
+    const impact = getAttendanceImpact(effectiveStatus);
 
-    updateDatabaseState((draft) => {
-      let sess = draft.sessions.find((s: any) => s.id === sessionId);
-      if (!sess && currentSess) {
-        sess = {
-          ...currentSess,
-          id: currentSess.id || sessionId,
-        };
-        draft.sessions.unshift(sess);
-      }
-
-      if (sess) {
-        sess.status = 'completed';
-        sess.completedAt = new Date().toISOString();
-        sess.lastCompletedDate = todayDate;
-        
-        // 1. Resolve or Auto-Create Student
-        let student = draft.students.find((s: any) => s.id === sess.studentId);
-        if (!student && sess.studentNameAr) {
-          student = draft.students.find((s: any) => isArabicNameMatch(s.nameAr, sess.studentNameAr));
-        }
-        if (!student && sess.studentNameAr) {
-          student = {
-            id: sess.studentId || `stu-${Date.now()}`,
-            tenantId: sess.tenantId || activeTenantId,
-            code: `STU-${Math.floor(100 + Math.random() * 900)}`,
-            nameAr: sess.studentNameAr,
-            nameEn: sess.studentNameAr,
-            gender: 'male',
-            email: `student.${Date.now()}@zakirly.com`,
-            phone: '01000000000',
-            parentId: `par-${Date.now()}`,
-            parentNameAr: 'ولي أمر الطالب',
-            grade: 'مرحلة أساسية',
-            balance: 0,
-            enrolledCourseIds: [sess.courseId || 'cs-101'],
-            totalSessionsCompleted: 0,
-            remainingSessions: 0,
-            status: 'pending_renewal',
-            packageId: `sub-${Date.now()}`,
-            createdAt: todayDate,
+    updateDatabaseState(
+      (draft) => {
+        let sess = draft.sessions.find((s: any) => s.id === sessionId);
+        if (!sess && currentSess) {
+          sess = {
+            ...currentSess,
+            id: currentSess.id || sessionId,
+            tenantId: currentSess.tenantId || activeTenantId,
           };
-          draft.students.unshift(student);
+          draft.sessions.unshift(sess);
         }
 
-        let remainingSessionsAfter = 0;
-        if (student) {
-          sess.studentId = student.id;
-          sess.studentNameAr = student.nameAr;
+        if (sess) {
+          const targetTenantId = sess.tenantId || activeTenantId;
+          sess.tenantId = targetTenantId;
+          sess.status =
+            effectiveStatus === 'absent_excused' || effectiveStatus === 'absent_unexcused'
+              ? 'absent_student'
+              : 'completed';
+          sess.completedAt = new Date().toISOString();
+          sess.lastCompletedDate = todayDate;
+          sess.lastConfirmationDate = todayDate;
+          sess.confirmationStatus =
+            effectiveStatus === 'absent_excused' || effectiveStatus === 'absent_unexcused'
+              ? 'not_completed'
+              : 'confirmed';
+          if (notes) sess.notes = notes;
 
-          // Deduct 1 session from student - CAN GO NEGATIVE if unrenewed!
-          const currentRem = typeof student.remainingSessions === 'number' ? student.remainingSessions : 0;
-          student.remainingSessions = currentRem - 1;
-          student.totalSessionsCompleted = (student.totalSessionsCompleted || 0) + 1;
-          remainingSessionsAfter = student.remainingSessions;
-          if (student.remainingSessions <= 0) {
-            student.status = 'pending_renewal';
+          // 1. Resolve or Auto-Create Student within same tenant
+          let student = draft.students.find((s: any) => s.id === sess!.studentId);
+          if (!student && sess.studentNameAr) {
+            student = draft.students.find(
+              (s: any) =>
+                (s.tenantId === targetTenantId || !s.tenantId) && isArabicNameMatch(s.nameAr, sess!.studentNameAr)
+            );
+          }
+          if (!student && sess.studentNameAr) {
+            student = {
+              id: sess.studentId || `stu-${Date.now()}`,
+              tenantId: targetTenantId,
+              code: `STU-${Math.floor(100 + Math.random() * 900)}`,
+              nameAr: sess.studentNameAr,
+              nameEn: sess.studentNameAr,
+              gender: 'male',
+              email: `student.${Date.now()}@zakirly.com`,
+              phone: '01000000000',
+              parentId: `par-${Date.now()}`,
+              parentNameAr: 'ولي أمر الطالب',
+              grade: 'مرحلة أساسية',
+              balance: 0,
+              enrolledCourseIds: [sess.courseId || 'cs-101'],
+              totalSessionsCompleted: 0,
+              remainingSessions: 0,
+              status: 'pending_renewal',
+              packageId: `sub-${Date.now()}`,
+              country: sess.studentCountry || 'EG',
+              createdAt: todayDate,
+            };
+            draft.students.unshift(student);
           }
 
-          let sub = draft.subscriptions.find((sb: any) => sb.studentId === student!.id || sb.id === student!.packageId);
-          if (!sub) {
-            sub = {
-              id: student.packageId || `sub-${Date.now()}`,
-              tenantId: sess.tenantId || student.tenantId,
-              studentId: student.id,
-              studentNameAr: student.nameAr,
-              courseId: sess.courseId || 'cs-101',
-              courseTitleAr: sess.subjectNameAr || 'مادة تعليمية',
-              totalSessions: Math.max(1, student.totalSessionsCompleted || 1),
-              remainingSessions: student.remainingSessions,
-              status: 'pending_renewal',
-              startDate: todayDate,
-              endDate: todayDate,
-              price: 3200,
-              paidAmount: 0,
-              autoRenewal: false,
-            };
-            draft.subscriptions.unshift(sub);
-          } else {
-            const currentSubRem = typeof sub.remainingSessions === 'number' ? sub.remainingSessions : 0;
-            sub.remainingSessions = currentSubRem - 1;
-            if (sub.remainingSessions <= 0) {
-              sub.status = 'pending_renewal';
+          // Check if an attendance record already exists for this session on todayDate (prevent double deduction!)
+          const existingAttIdx = (draft.attendance || []).findIndex(
+            (a: any) => a.sessionId === sess!.id && (a.date || '').split('T')[0] === todayDate
+          );
+          const prevImpact =
+            existingAttIdx !== -1
+              ? getAttendanceImpact(draft.attendance[existingAttIdx].status)
+              : { studentDelta: 0, studentCompletedDelta: 0, teacherSessionWeight: 0 };
+
+          const netStudentDelta = impact.studentDelta - prevImpact.studentDelta;
+          const netStudentCompletedDelta = impact.studentCompletedDelta - prevImpact.studentCompletedDelta;
+          const netTeacherWeight = Math.round((impact.teacherSessionWeight - prevImpact.teacherSessionWeight) * 100) / 100;
+
+          let remainingSessionsAfter = student ? student.remainingSessions : 0;
+          if (student) {
+            sess.studentId = student.id;
+            sess.studentNameAr = student.nameAr;
+
+            if (netStudentDelta !== 0) {
+              const currentRem = typeof student.remainingSessions === 'number' ? student.remainingSessions : 0;
+              student.remainingSessions = currentRem + netStudentDelta;
+              student.totalSessionsCompleted = Math.max(0, (student.totalSessionsCompleted || 0) + netStudentCompletedDelta);
+              remainingSessionsAfter = student.remainingSessions;
+              if (student.remainingSessions <= 0) {
+                student.status = 'pending_renewal';
+              }
+
+              let sub = draft.subscriptions.find((sb: any) => sb.studentId === student!.id || sb.id === student!.packageId);
+              if (!sub) {
+                sub = {
+                  id: student.packageId || `sub-${Date.now()}`,
+                  tenantId: targetTenantId,
+                  studentId: student.id,
+                  studentNameAr: student.nameAr,
+                  courseId: sess.courseId || 'cs-101',
+                  courseTitleAr: sess.subjectNameAr || 'مادة تعليمية',
+                  totalSessions: Math.max(1, student.totalSessionsCompleted || 1),
+                  remainingSessions: student.remainingSessions,
+                  status: student.remainingSessions <= 0 ? 'pending_renewal' : 'active',
+                  startDate: todayDate,
+                  endDate: todayDate,
+                  price: 3200,
+                  paidAmount: 0,
+                  autoRenewal: false,
+                };
+                draft.subscriptions.unshift(sub);
+              } else {
+                const currentSubRem = typeof sub.remainingSessions === 'number' ? sub.remainingSessions : 0;
+                sub.remainingSessions = currentSubRem + netStudentDelta;
+                if (sub.remainingSessions <= 0) {
+                  sub.status = 'pending_renewal';
+                }
+              }
             }
           }
-        }
 
-        // 2. Resolve or Auto-Create Teacher
-        let teacher = draft.teachers.find((t: any) => t.id === sess.teacherId);
-        if (!teacher && sess.teacherNameAr) {
-          teacher = draft.teachers.find((t: any) => isArabicNameMatch(t.nameAr, sess.teacherNameAr));
-        }
-        if (!teacher && sess.teacherNameAr) {
-          teacher = {
-            id: sess.teacherId || `tch-${Date.now()}`,
-            tenantId: sess.tenantId || activeTenantId,
-            code: `TCH-${Math.floor(100 + Math.random() * 900)}`,
-            nameAr: sess.teacherNameAr,
-            nameEn: sess.teacherNameAr,
-            email: `teacher.${Date.now()}@zakirly.com`,
-            phone: '01100000000',
-            subjects: [sess.subjectNameAr || 'مادة دراسية'],
-            languages: ['العربية'],
-            hourlyRate: 250,
-            perSessionRate: 250,
-            completedSessionsCount: 0,
-            totalEarned: 0,
-            rating: 5,
-            joinedDate: todayDate,
-            status: 'active',
+          // 2. Resolve or Auto-Create Teacher within same tenant
+          let teacher = draft.teachers.find((t: any) => t.id === sess!.teacherId);
+          if (!teacher && sess.teacherNameAr) {
+            teacher = draft.teachers.find(
+              (t: any) =>
+                (t.tenantId === targetTenantId || !t.tenantId) && isArabicNameMatch(t.nameAr, sess!.teacherNameAr)
+            );
+          }
+          if (!teacher && sess.teacherNameAr) {
+            teacher = {
+              id: sess.teacherId || `tch-${Date.now()}`,
+              tenantId: targetTenantId,
+              code: `TCH-${Math.floor(100 + Math.random() * 900)}`,
+              nameAr: sess.teacherNameAr,
+              nameEn: sess.teacherNameAr,
+              email: `teacher.${Date.now()}@zakirly.com`,
+              phone: '01100000000',
+              subjects: [sess.subjectNameAr || 'عام'],
+              languages: ['العربية'],
+              hourlyRate: 250,
+              perSessionRate: 250,
+              completedSessionsCount: 0,
+              totalEarned: 0,
+              rating: 5,
+              joinedDate: todayDate,
+              status: 'active',
+            };
+            draft.teachers.unshift(teacher);
+          }
+
+          if (teacher) {
+            sess.teacherId = teacher.id;
+            sess.teacherNameAr = teacher.nameAr;
+            if (!Array.isArray(teacher.subjects) || teacher.subjects.length === 0) {
+              teacher.subjects = [sess.subjectNameAr || 'عام'];
+            }
+            if (netTeacherWeight !== 0) {
+              teacher.completedSessionsCount =
+                Math.round(Math.max(0, (teacher.completedSessionsCount || 0) + netTeacherWeight) * 100) / 100;
+              const rate = Number(teacher.perSessionRate || teacher.hourlyRate || 250);
+              teacher.totalEarned =
+                Math.round(Math.max(0, (teacher.totalEarned || 0) + rate * netTeacherWeight) * 100) / 100;
+            }
+          }
+
+          // 3. Upsert Attendance Record permanently in db.attendance (guaranteed to show in Attendance Sheet!)
+          const attPayload = {
+            id: existingAttIdx !== -1 ? draft.attendance[existingAttIdx].id : `att-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            tenantId: targetTenantId,
+            sessionId: sess.id,
+            studentId: student ? student.id : sess.studentId,
+            studentNameAr: student ? student.nameAr : sess.studentNameAr,
+            teacherId: teacher ? teacher.id : sess.teacherId,
+            teacherNameAr: teacher ? teacher.nameAr : (sess.teacherNameAr || 'المعلم'),
+            subjectNameAr: sess.subjectNameAr || 'مادة دراسية',
+            date: todayDate,
+            status: effectiveStatus,
+            teacherSessionWeight: impact.teacherSessionWeight,
+            studentDeducted: impact.studentDelta < 0,
+            notes: notes || `تم تسجيل (${impact.labelAr}) لحصة ${sess.subjectNameAr || 'مادة دراسية'}`,
+            loggedBy: currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'المشرف الأكاديمي',
+            timestamp: new Date().toISOString(),
           };
-          draft.teachers.unshift(teacher);
+
+          if (existingAttIdx !== -1) {
+            draft.attendance[existingAttIdx] = { ...draft.attendance[existingAttIdx], ...attPayload };
+          } else {
+            if (!Array.isArray(draft.attendance)) draft.attendance = [];
+            draft.attendance.unshift(attPayload);
+          }
+
+          const isNegative = remainingSessionsAfter < 0;
+          const statusMsg =
+            effectiveStatus === 'absent_excused'
+              ? 'غائب بعذر: لم يتم الخصم من الطالب ولم تُحسب للمعلم.'
+              : effectiveStatus === 'absent_unexcused'
+                ? `غائب بدون عذر: تم خصم حصة من الطالب (${sess.studentNameAr} - المتبقي: ${remainingSessionsAfter}) واحتساب نصف أجر الحصة للمعلم (${sess.teacherNameAr}).`
+                : `تم إكمال الحصة بنجاح! تم احتساب حصة كاملة للمعلم (${sess.teacherNameAr}) وخصم حصة من الطالب (${sess.studentNameAr} - المتبقي: ${remainingSessionsAfter}${isNegative ? ' بالسالب' : ''}).`;
+
+          completionResult = {
+            success: true,
+            message: `${statusMsg} تم التسميع الفوري في سجل الحضور والغياب.`,
+            studentName: sess.studentNameAr,
+            teacherName: sess.teacherNameAr,
+            remainingSessions: remainingSessionsAfter,
+          };
         }
-
-        if (teacher) {
-          sess.teacherId = teacher.id;
-          sess.teacherNameAr = teacher.nameAr;
-          teacher.completedSessionsCount = (teacher.completedSessionsCount || 0) + 1;
-          const rate = teacher.perSessionRate || teacher.hourlyRate || 250;
-          teacher.totalEarned = (teacher.totalEarned || 0) + rate;
-        }
-
-        // 3. Record Attendance in db.attendance (with real calendar date YYYY-MM-DD)
-        const attRecord = {
-          id: `att-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          tenantId: sess.tenantId || activeTenantId,
-          sessionId: sess.id,
-          studentId: student ? student.id : sess.studentId,
-          studentNameAr: student ? student.nameAr : sess.studentNameAr,
-          teacherId: teacher ? teacher.id : sess.teacherId,
-          teacherNameAr: teacher ? teacher.nameAr : (sess.teacherNameAr || 'المعلم'),
-          date: todayDate, // Real calendar date YYYY-MM-DD
-          status: (attendanceStatus || 'present') as any,
-          notes: notes || `تم إكمال الحصة (${sess.subjectNameAr || 'مادة دراسية'}) وتسجيل الحضور آلياً`,
-          loggedBy: ROLE_DEFINITIONS[role]?.titleAr || 'المشرف الأكاديمي',
-          timestamp: new Date().toISOString(),
-        };
-        draft.attendance.unshift(attRecord);
-
-        const isNegative = remainingSessionsAfter < 0;
-        const studentMsg = isNegative
-          ? `ورصيد الطالب (${sess.studentNameAr}) أصبح بالسالب (${remainingSessionsAfter} حصة - اشتراك غير مجدد ⚠️)`
-          : `وخصم حصة من رصيد الطالب (${sess.studentNameAr}) (المتبقي: ${remainingSessionsAfter} حصة)`;
-
-        completionResult = {
-          success: true,
-          message: `تم إكمال الحصة بنجاح! تم احتساب الحصة للمعلم (${sess.teacherNameAr})، ${studentMsg}، وتسجيل الحضور في شيت الحضور والغياب.`,
-          studentName: sess.studentNameAr,
-          teacherName: sess.teacherNameAr,
-          remainingSessions: remainingSessionsAfter,
-        };
+      },
+      {
+        module: 'attendance',
+        actionType: 'workflow',
+        actionAr: `تسجيل حالة الحصة (${impact.labelAr})`,
       }
-    });
+    );
 
     return completionResult;
   };
 
   const processPayment = async (invoiceId: string, amount: number, method?: string, notes?: string) => {
-    try {
-      const res = await processPaymentWorkflow({
-        invoiceId,
-        paymentAmount: amount,
-        paymentMethod: method,
-        notes,
-        performedBy: ROLE_DEFINITIONS[role].titleAr,
-      });
-      if (res && res.success && res.db) {
-        setDb(res.db);
-        if (res.kpis) setKpis(res.kpis);
-        savePermanentState(res.db);
-        saveDirectToNeon(res.db).catch(() => {});
-        // Find updated invoice from new DB if res.invoice is missing
-        const updatedInvoice = res.invoice || res.db.invoices?.find((i: any) => i.id === invoiceId);
-        return { ...res, invoice: updatedInvoice };
-      }
-    } catch (err) {
-      console.warn('API processPayment fallback execution', err);
-    }
-
-    // Local fallback execution
     let resInvoice: PaymentInvoice | undefined;
-    updateDatabaseState((draft) => {
-      const invoice = draft.invoices?.find((i: any) => i.id === invoiceId);
-      if (invoice) {
-        const payVal = Number(amount) || 0;
-        invoice.paidAmount = (invoice.paidAmount || 0) + payVal;
-        invoice.remainingAmount = Math.max(0, invoice.amount - invoice.paidAmount);
-        if (invoice.remainingAmount === 0) {
-          invoice.status = 'paid';
-          invoice.paidDate = new Date().toISOString().split('T')[0];
-        } else {
-          invoice.status = 'partial';
-        }
-        if (method) invoice.paymentMethod = method as any;
-        if (notes) invoice.notes = notes;
-        invoice.receiptNumber = invoice.receiptNumber || `REC-${Date.now().toString().slice(-6)}`;
+    const todayEgypt = getEgyptDateString();
+    updateDatabaseState(
+      (draft) => {
+        const invoice = draft.invoices?.find((i: any) => i.id === invoiceId);
+        if (invoice) {
+          const payVal = Number(amount) || 0;
+          invoice.paidAmount = (invoice.paidAmount || 0) + payVal;
+          invoice.remainingAmount = Math.max(0, invoice.amount - invoice.paidAmount);
+          if (invoice.remainingAmount === 0) {
+            invoice.status = 'paid';
+            invoice.paidDate = todayEgypt;
+          } else {
+            invoice.status = 'partial';
+          }
+          if (method) invoice.paymentMethod = method as any;
+          if (notes) invoice.notes = notes;
+          invoice.receiptNumber = invoice.receiptNumber || `REC-${Date.now().toString().slice(-6)}`;
 
-        const student = draft.students?.find((s: any) => s.id === invoice.studentId);
-        if (student) {
-          student.balance = (student.balance || 0) + payVal;
-        }
+          const student = draft.students?.find((s: any) => s.id === invoice.studentId);
+          if (student) {
+            student.balance = (student.balance || 0) + payVal;
+          }
 
-        const parent = draft.parents?.find((p: any) => p.id === invoice.parentId);
-        if (parent) {
-          parent.totalDue = Math.max(0, (parent.totalDue || 0) - payVal);
-        }
+          const parent = draft.parents?.find((p: any) => p.id === invoice.parentId);
+          if (parent) {
+            parent.totalDue = Math.max(0, (parent.totalDue || 0) - payVal);
+          }
 
-        resInvoice = { ...invoice };
+          resInvoice = { ...invoice };
+        }
+      },
+      {
+        module: 'finance',
+        actionType: 'workflow',
+        actionAr: `تحصيل دفعة مالية بمبلغ ${amount}`,
       }
-    });
+    );
 
     return { success: true, invoice: resInvoice };
   };
 
   const convertTrial = async (trialId: string, packageCourseId?: string, totalSessions?: number, price?: number, paidAmount?: number, currency?: string) => {
     const selectedCurrency = currency || 'SAR';
-    try {
-      const res = await convertTrialWorkflow({
-        trialId,
-        packageCourseId,
-        totalSessions,
-        price,
-        paidAmount,
-        currency: selectedCurrency,
-        performedBy: ROLE_DEFINITIONS[role].titleAr,
-      });
-      if (res.success && res.db) {
-        setDb(res.db);
-        if (res.kpis) setKpis(res.kpis);
-        savePermanentState(res.db);
-        saveDirectToNeon(res.db).catch(() => {});
-        return res;
-      }
-    } catch (err) {
-      console.warn('API convertTrial fallback execution', err);
-    }
+    const todayEgypt = getEgyptDateString();
 
-    // Local fallback logic
-    updateDatabaseState((draft) => {
-      const trial = draft.trialLessons.find((t: any) => t.id === trialId);
-      if (!trial) return;
+    updateDatabaseState(
+      (draft) => {
+        const trial = draft.trialLessons.find((t: any) => t.id === trialId);
+        if (!trial) return;
 
-      trial.status = 'converted';
+        trial.status = 'converted';
 
-      // Check if parent exists
-      let parent = draft.parents.find((p: any) => p.phone === trial.parentPhone || p.nameAr === trial.parentNameAr);
-      if (!parent) {
-        parent = {
-          id: `prt-${Date.now()}`,
+        let parent = draft.parents.find((p: any) => p.phone === trial.parentPhone || p.nameAr === trial.parentNameAr);
+        if (!parent) {
+          parent = {
+            id: `prt-${Date.now()}`,
+            tenantId: trial.tenantId || activeTenantId,
+            code: `PAR-${Math.floor(2000 + Math.random() * 8000)}`,
+            nameAr: trial.parentNameAr,
+            nameEn: trial.parentNameAr,
+            phone: trial.parentPhone,
+            whatsapp: trial.parentPhone,
+            email: `parent_${Date.now()}@zakirly.edu`,
+            occupation: 'ولي أمر',
+            childrenIds: [],
+            totalDue: 0,
+            createdAt: todayEgypt,
+          };
+          draft.parents.unshift(parent);
+        }
+        if (!Array.isArray(parent.childrenIds)) {
+          parent.childrenIds = [];
+        }
+
+        const studentId = `stu-${Date.now()}`;
+        const course = draft.courseSubjects.find((c: any) => c.id === packageCourseId) || draft.courseSubjects[0];
+        const newStudent = {
+          id: studentId,
           tenantId: trial.tenantId || activeTenantId,
-          code: `PAR-${Math.floor(2000 + Math.random() * 8000)}`,
-          nameAr: trial.parentNameAr,
-          nameEn: trial.parentNameAr,
+          code: `STU-${Date.now().toString().slice(-4)}`,
+          nameAr: trial.studentNameAr,
+          nameEn: trial.studentNameAr,
+          gender: 'male' as const,
+          dateOfBirth: '2012-05-15',
+          parentId: parent.id,
+          parentNameAr: parent.nameAr,
+          relationship: 'father',
           phone: trial.parentPhone,
           whatsapp: trial.parentPhone,
-          email: `parent_${Date.now()}@zakirly.edu`,
-          occupation: 'ولي أمر',
-          childrenIds: [],
-          totalDue: 0,
-          createdAt: new Date().toISOString().split('T')[0],
+          email: `student_${Date.now()}@zakirly.edu`,
+          grade: 'الصف السادس الابتدائي',
+          balance: 0,
+          currency: selectedCurrency,
+          country: 'EG',
+          gradeLevel: 'السادس الابتدائي',
+          enrolledCourseIds: course ? [course.id] : [],
+          assignedTeacherId: trial.assignedTeacherId,
+          assignedTeacherNameAr: trial.assignedTeacherNameAr,
+          packageId: `sub-${Date.now()}`,
+          packageNameAr: course ? course.titleAr : 'باقة دراسية',
+          remainingSessions: totalSessions || 16,
+          totalSessionsCompleted: 0,
+          status: 'active' as const,
+          joinDate: todayEgypt,
+          createdAt: todayEgypt,
         };
-        draft.parents.unshift(parent);
+        draft.students.unshift(newStudent);
+        parent.childrenIds.push(studentId);
+
+        const newSub = {
+          id: newStudent.packageId,
+          tenantId: trial.tenantId || activeTenantId,
+          studentId: newStudent.id,
+          studentNameAr: newStudent.nameAr,
+          courseId: course ? course.id : 'cs-101',
+          courseTitleAr: course ? course.titleAr : 'باقة دراسية',
+          totalSessions: totalSessions || 16,
+          remainingSessions: totalSessions || 16,
+          price: price || 3200,
+          paidAmount: paidAmount || 3200,
+          currency: selectedCurrency,
+          startDate: todayEgypt,
+          endDate: new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString().split('T')[0],
+          status: 'active' as const,
+          autoRenewal: true,
+        };
+        draft.subscriptions.unshift(newSub);
+
+        const newInvoice = {
+          id: `inv-${Date.now()}`,
+          tenantId: trial.tenantId || activeTenantId,
+          invoiceNumber: `INV-${Date.now().toString().slice(-6)}`,
+          receiptNumber: `REC-${Date.now().toString().slice(-6)}`,
+          studentId: newStudent.id,
+          studentNameAr: newStudent.nameAr,
+          parentId: parent.id,
+          parentNameAr: parent.nameAr,
+          amount: price || 3200,
+          paidAmount: paidAmount || 3200,
+          remainingAmount: Math.max(0, (price || 3200) - (paidAmount || 3200)),
+          dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
+          currency: selectedCurrency,
+          type: 'subscription' as const,
+          status: ((paidAmount || 3200) >= (price || 3200) ? 'paid' : 'partial') as any,
+          createdAt: todayEgypt,
+          paidDate: todayEgypt,
+          paymentMethod: 'bank_transfer' as const,
+          notes: `تحويل من حصة تجريبية إلى طالب مشترك جديد`,
+        };
+        draft.invoices.unshift(newInvoice);
+      },
+      {
+        module: 'trial_lessons',
+        actionType: 'workflow',
+        actionAr: 'تحويل حصة تجريبية إلى طالب مشترك وفاتورة',
       }
-      if (!Array.isArray(parent.childrenIds)) {
-        parent.childrenIds = [];
-      }
-
-      // Create student
-      const studentId = `stu-${Date.now()}`;
-      const course = draft.courseSubjects.find((c: any) => c.id === packageCourseId) || draft.courseSubjects[0];
-      const newStudent = {
-        id: studentId,
-        tenantId: trial.tenantId || activeTenantId,
-        code: `STU-${Date.now().toString().slice(-4)}`,
-        nameAr: trial.studentNameAr,
-        nameEn: trial.studentNameAr,
-        gender: 'male' as const,
-        dateOfBirth: '2012-05-15',
-        parentId: parent.id,
-        parentNameAr: parent.nameAr,
-        relationship: 'father',
-        phone: trial.parentPhone,
-        whatsapp: trial.parentPhone,
-        email: `student_${Date.now()}@zakirly.edu`,
-        grade: 'الصف السادس الابتدائي',
-        balance: 0,
-        currency: selectedCurrency,
-        gradeLevel: 'السادس الابتدائي',
-        enrolledCourseIds: course ? [course.id] : [],
-        assignedTeacherId: trial.assignedTeacherId,
-        packageId: `sub-${Date.now()}`,
-        packageNameAr: course ? course.titleAr : 'باقة دراسية',
-        remainingSessions: totalSessions || 16,
-        totalSessionsCompleted: 0,
-        status: 'active' as const,
-        joinDate: new Date().toISOString().split('T')[0],
-        createdAt: new Date().toISOString().split('T')[0],
-      };
-      draft.students.unshift(newStudent);
-      parent.childrenIds.push(studentId);
-
-      // Create Subscription
-      const newSub = {
-        id: newStudent.packageId,
-        tenantId: trial.tenantId || activeTenantId,
-        studentId: newStudent.id,
-        studentNameAr: newStudent.nameAr,
-        courseId: course ? course.id : 'cs-101',
-        courseTitleAr: course ? course.titleAr : 'باقة دراسية',
-        totalSessions: totalSessions || 16,
-        remainingSessions: totalSessions || 16,
-        price: price || 3200,
-        paidAmount: paidAmount || 3200,
-        currency: selectedCurrency,
-        startDate: new Date().toISOString().split('T')[0],
-        endDate: new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString().split('T')[0],
-        status: 'active' as const,
-        autoRenewal: true,
-      };
-      draft.subscriptions.unshift(newSub);
-
-      // Create Invoice
-      const newInvoice = {
-        id: `inv-${Date.now()}`,
-        tenantId: trial.tenantId || activeTenantId,
-        invoiceNumber: `INV-${Date.now().toString().slice(-6)}`,
-        receiptNumber: `REC-${Date.now().toString().slice(-6)}`,
-        studentId: newStudent.id,
-        studentNameAr: newStudent.nameAr,
-        parentId: parent.id,
-        parentNameAr: parent.nameAr,
-        amount: price || 3200,
-        paidAmount: paidAmount || 3200,
-        remainingAmount: Math.max(0, (price || 3200) - (paidAmount || 3200)),
-        dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
-        currency: selectedCurrency,
-        type: 'subscription' as const,
-        status: ((paidAmount || 3200) >= (price || 3200) ? 'paid' : 'partial') as any,
-        createdAt: new Date().toISOString().split('T')[0],
-        paidDate: new Date().toISOString().split('T')[0],
-        paymentMethod: 'bank_transfer' as const,
-        notes: `تحويل من حصة تجريبية إلى طالب مشترك جديد`,
-      };
-      draft.invoices.unshift(newInvoice);
-    });
+    );
 
     return { success: true };
   };
@@ -1667,34 +2133,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const createStudent = async (studentData: any) => {
-    const payload = {
-      tenantId: activeTenantId,
-      ...studentData,
-      performedBy: ROLE_DEFINITIONS[role].titleAr,
-    };
-
-    let serverSuccess = false;
     let resData: any = null;
-    try {
-      resData = await createStudentApi(payload);
-      if (resData && resData.success && resData.db) {
-        serverSuccess = true;
-        setDb(resData.db);
-        setKpis(resData.kpis || computeLocalKPIs(resData.db));
-        savePermanentState(resData.db);
-        saveDirectToNeon(resData.db).catch(() => {});
-      }
-    } catch (err) {
-      console.warn('API error, executing client fallback for student creation', err);
-    }
+    const todayDate = getEgyptDateString();
 
-    if (!serverSuccess) {
-      updateDatabaseState((draft) => {
+    updateDatabaseState(
+      (draft) => {
         const studentId = `stu-${Date.now()}`;
         const parentNameAr = studentData.parentNameAr || 'ولي أمر الطالب';
         const phone = studentData.phone || '+201000000000';
 
-        let parent = draft.parents.find((p: any) => p.phone === phone || p.nameAr === parentNameAr);
+        let parent = draft.parents.find(
+          (p: any) => (p.tenantId === activeTenantId || !p.tenantId) && (p.phone === phone || p.nameAr === parentNameAr)
+        );
         if (!parent) {
           parent = {
             id: `par-${Date.now()}`,
@@ -1708,7 +2158,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             relationship: 'والد / ولي أمر',
             childrenIds: [studentId],
             totalDue: 0,
-            createdAt: new Date().toISOString().split('T')[0],
+            createdAt: todayDate,
           };
           draft.parents.unshift(parent);
         } else if (!parent.childrenIds.includes(studentId)) {
@@ -1737,8 +2187,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           assignedTeacherNameAr: studentData.assignedTeacherNameAr,
           enrolledTeachers: studentData.enrolledTeachers || [],
           packageNameAr: studentData.packageNameAr,
+          country: studentData.country || 'EG',
           notes: studentData.notes || 'تم تسجيل الطالب وربطه بالمعلم والمواد بنجاح',
-          createdAt: new Date().toISOString().split('T')[0],
+          createdAt: todayDate,
         };
         draft.students.unshift(newStu);
 
@@ -1753,7 +2204,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           remainingSessions: newStu.remainingSessions,
           price: 3000,
           paidAmount: 3000,
-          startDate: new Date().toISOString().split('T')[0],
+          currency: studentData.currency || 'SAR',
+          startDate: todayDate,
           endDate: new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().split('T')[0],
           status: 'active' as const,
           autoRenewal: true,
@@ -1763,39 +2215,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         (newStu as any).packageId = newSub.id;
 
         resData = { success: true, student: newStu };
-      });
-    }
+      },
+      { module: 'students', actionType: 'create', actionAr: 'تسجيل طالب جديد وربطه بالباقة وولي الأمر' }
+    );
 
     return resData;
   };
 
   const createTeacher = async (teacherData: any) => {
-    const payload = {
-      tenantId: activeTenantId,
-      ...teacherData,
-      performedBy: ROLE_DEFINITIONS[role].titleAr,
-    };
-
-    let serverSuccess = false;
     let createdTeacherObj: any = null;
+    const todayDate = getEgyptDateString();
 
-    try {
-      const res = await createTeacherApi(payload);
-      if (res && res.success && res.db) {
-        serverSuccess = true;
-        setDb(res.db);
-        setKpis(res.kpis || computeLocalKPIs(res.db));
-        savePermanentState(res.db);
-        saveDirectToNeon(res.db).catch(() => {});
-        createdTeacherObj = res.teacher || (res.db.teachers && res.db.teachers[0]);
-      }
-    } catch (err) {
-      console.warn('API error, executing client fallback for teacher creation', err);
-    }
-
-    if (!serverSuccess) {
-      updateDatabaseState((draft) => {
+    updateDatabaseState(
+      (draft) => {
         const tchId = `tch-${Date.now()}`;
+        const rawSubjects = Array.isArray(teacherData.subjects)
+          ? teacherData.subjects.filter(Boolean)
+          : teacherData.subjects
+            ? [String(teacherData.subjects)]
+            : [];
         createdTeacherObj = {
           id: tchId,
           tenantId: activeTenantId,
@@ -1804,7 +2242,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           nameEn: teacherData.nameEn || teacherData.nameAr,
           email: teacherData.email || `teacher.${Date.now()}@zakirly.edu`,
           phone: teacherData.phone || '+201000000000',
-          subjects: teacherData.subjects || [],
+          subjects: rawSubjects.length > 0 ? rawSubjects : ['عام'],
           languages: teacherData.languages || ['العربية'],
           hourlyRate: Number(teacherData.hourlyRate) || Number(teacherData.perSessionRate) || 200,
           perSessionRate: Number(teacherData.perSessionRate) || Number(teacherData.hourlyRate) || 200,
@@ -1813,7 +2251,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           completedSessionsCount: 0,
           rating: 5.0,
           bio: teacherData.bio || '',
-          joinedDate: new Date().toISOString().split('T')[0],
+          joinedDate: todayDate,
         };
         draft.teachers.unshift(createdTeacherObj);
 
@@ -1835,80 +2273,72 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             status: 'active',
           });
         }
-      });
-    }
+      },
+      { module: 'teachers', actionType: 'create', actionAr: 'إضافة معلم جديد وربطه بمسير الرواتب' }
+    );
 
     return createdTeacherObj;
   };
 
   const createSession = async (sessionData: any) => {
-    const payload = {
-      tenantId: activeTenantId,
-      ...sessionData,
-      performedBy: ROLE_DEFINITIONS[role].titleAr,
-    };
-
-    try {
-      const res = await createSessionApi(payload);
-      if (res && res.success && res.db) {
-        updateDatabaseState((draft) => {
-          Object.assign(draft, res.db);
-        });
-        return res;
-      } else if (res && res.success === false) {
-        return res;
-      }
-    } catch (err) {
-      console.warn('API error, executing client fallback for session creation', err);
-    }
-
     let newSess: any = null;
     const teacher = db.teachers.find((t) => t.id === sessionData.teacherId);
     const student = db.students.find((s) => s.id === sessionData.studentId);
     const course = db.courseSubjects.find((c) => c.id === sessionData.courseId);
 
     const dur = Number(sessionData.durationMinutes) || 60;
-    const safeStartStr = String(sessionData.startTime || '17:00').trim();
-    let startH = 17;
-    let startM = 0;
-    const timeMatch = safeStartStr.match(/(\d{1,2})[:.](\d{2})/);
-    if (timeMatch) {
-      startH = parseInt(timeMatch[1], 10);
-      startM = parseInt(timeMatch[2], 10);
-      if (/pm|م|مساء/i.test(safeStartStr) && startH < 12) startH += 12;
-      if (/am|ص|صباح/i.test(safeStartStr) && startH === 12) startH = 0;
-    }
-    const endH = (startH + Math.floor((startM + dur) / 60)) % 24;
-    const endM = (startM + dur) % 60;
-    const endTime = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
+    const egyptTime24 = normalizeTo24H(sessionData.egyptTime || sessionData.startTime || '17:00');
+    const { endTime24 } = calculateEndTime(egyptTime24, dur);
+    const studentCountry = sessionData.studentCountry || student?.country || 'EG';
+    const autoConverted = convertEgyptTimeToCountry(egyptTime24, studentCountry);
+    const finalStudentTime = sessionData.studentTimeManual && sessionData.studentTime
+      ? normalizeTo24H(sessionData.studentTime)
+      : sessionData.studentTime
+        ? normalizeTo24H(sessionData.studentTime)
+        : autoConverted.time24;
 
-    updateDatabaseState((draft) => {
-      newSess = {
-        id: `sess-${Date.now()}`,
-        tenantId: activeTenantId,
-        code: `SES-${Math.floor(1000 + Math.random() * 9000)}`,
-        studentId: sessionData.studentId,
-        studentNameAr: sessionData.studentNameAr || teacher?.nameAr || 'الطالب',
-        teacherId: sessionData.teacherId,
-        teacherNameAr: sessionData.teacherNameAr || teacher?.nameAr || 'المعلم',
-        courseId: sessionData.courseId || 'cs-101',
-        courseTitleAr: sessionData.courseTitleAr || course?.titleAr || 'مادة دراسية',
-        subjectNameAr: sessionData.courseTitleAr || course?.titleAr || 'مادة دراسية',
-        dayOfWeek: sessionData.dayOfWeek,
-        dayNameAr: sessionData.dayNameAr || sessionData.date,
-        dayNum: typeof sessionData.dayNum === 'number' ? sessionData.dayNum : undefined,
-        date: sessionData.date || sessionData.dayNameAr || new Date().toISOString().split('T')[0],
-        startTime: sessionData.startTime || '16:00',
-        endTime: endTime,
-        durationMinutes: dur,
-        status: sessionData.status || 'scheduled',
-        meetingUrl: sessionData.meetingUrl || `https://teams.microsoft.com/l/meetup-join/zakirly-${Math.floor(1000 + Math.random() * 9000)}`,
-        roomName: 'قاعة افتراضية',
-        notes: sessionData.notes || '',
-        teacherPaid: false,
-      };
-      draft.sessions.unshift(newSess);
-    });
+    updateDatabaseState(
+      (draft) => {
+        newSess = {
+          id: `sess-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          tenantId: activeTenantId,
+          code: `SES-${Math.floor(1000 + Math.random() * 9000)}`,
+          studentId: sessionData.studentId,
+          studentNameAr: sessionData.studentNameAr || student?.nameAr || 'الطالب',
+          teacherId: sessionData.teacherId,
+          teacherNameAr: sessionData.teacherNameAr || teacher?.nameAr || 'المعلم',
+          courseId: sessionData.courseId || 'cs-101',
+          courseTitleAr: sessionData.courseTitleAr || course?.titleAr || 'مادة دراسية',
+          subjectNameAr: sessionData.courseTitleAr || course?.titleAr || 'مادة دراسية',
+          dayOfWeek: sessionData.dayOfWeek,
+          dayNameAr: sessionData.dayNameAr || sessionData.date,
+          dayNum: typeof sessionData.dayNum === 'number' ? sessionData.dayNum : undefined,
+          date: sessionData.date || sessionData.dayNameAr || getEgyptDateString(),
+          startTime: egyptTime24,
+          endTime: endTime24,
+          egyptTime: egyptTime24,
+          studentCountry,
+          studentTime: finalStudentTime,
+          studentTimeManual: Boolean(sessionData.studentTimeManual),
+          durationMinutes: dur,
+          status: sessionData.status || 'scheduled',
+          meetingUrl: sessionData.meetingUrl || `https://teams.microsoft.com/l/meetup-join/zakirly-${Math.floor(1000 + Math.random() * 9000)}`,
+          roomName: 'قاعة افتراضية',
+          notes: sessionData.notes || '',
+          teacherPaid: false,
+        };
+        draft.sessions.unshift(newSess);
+
+        // Also update student's country if specified during scheduling
+        if (student && sessionData.studentCountry) {
+          const stInDraft = draft.students.find((s) => s.id === student.id);
+          if (stInDraft) {
+            stInDraft.country = sessionData.studentCountry;
+          }
+        }
+      },
+      { module: 'scheduling', actionType: 'create', actionAr: 'جدولة حصة جديدة في الجدول' }
+    );
 
     return { success: true, session: newSess };
   };
@@ -2004,7 +2434,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
     setCurrentUser(updatedUser);
     try {
-      localStorage.setItem('zakirly_user_v2', JSON.stringify(updatedUser));
+      sessionStorage.setItem('zakirly_session_user_v3', JSON.stringify(updatedUser));
+      localStorage.removeItem('zakirly_user_v2');
       localStorage.removeItem('zakirly_remembered_credentials');
     } catch (e) {
       console.warn('Failed to update user session storage', e);
@@ -2128,6 +2559,152 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [db, activeTenantId]);
 
+  // Mandatory Session Confirmation Alert Queue (checks every 30 seconds in Egypt time)
+  const [alertClockTick, setAlertClockTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setAlertClockTick((x) => x + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const dueSessionsToday = React.useMemo(() => {
+    if (!isAuthenticated || isSessionLocked) return [];
+    const staffRoles: UserRole[] = [
+      'super_admin',
+      'director_courses',
+      'director_curriculum',
+      'supervisor',
+      'supervisor_courses',
+      'supervisor_curriculum',
+      'teacher',
+    ];
+    if (!staffRoles.includes(role)) return [];
+
+    const nowEgypt = getEgyptNowInfo();
+    const todayDayInfo = ARABIC_DAY_BY_NUM[nowEgypt.dayNum];
+
+    return (activeTenantDb.sessions || []).filter((s) => {
+      if (!s) return false;
+      if (role === 'teacher' && currentUser?.linkedEntityId && s.teacherId !== currentUser.linkedEntityId) {
+        return false;
+      }
+      // Skip if already confirmed or completed today
+      if (s.lastConfirmationDate === nowEgypt.dateStr || s.lastCompletedDate === nowEgypt.dateStr) {
+        return false;
+      }
+      if (s.status !== 'scheduled' && s.status !== 'rescheduled') return false;
+
+      // Match today either by rescheduled date, exact calendar date, or recurring weekday
+      const matchesToday =
+        s.rescheduledToDate === nowEgypt.dateStr ||
+        (s.date || '').split('T')[0] === nowEgypt.dateStr ||
+        (todayDayInfo &&
+          (s.dayNum === nowEgypt.dayNum ||
+            s.dayOfWeek === todayDayInfo.id ||
+            s.dayNameAr === todayDayInfo.ar ||
+            s.date === todayDayInfo.ar));
+
+      if (!matchesToday) return false;
+
+      const normStart = normalizeTo24H(s.rescheduledToTime || s.egyptTime || s.startTime || '17:00');
+      const [h, m] = normStart.split(':').map(Number);
+      const sessMins = h * 60 + m;
+      // Trigger once Egypt clock reaches session start time (within current day)
+      return nowEgypt.minutesSinceMidnight >= sessMins;
+    });
+  }, [activeTenantDb.sessions, isAuthenticated, isSessionLocked, role, currentUser, alertClockTick]);
+
+  const activeAlertSession: ScheduledSession | null = React.useMemo(() => {
+    if (manualAlertSessionId) {
+      const found = (activeTenantDb.sessions || []).find((s) => s.id === manualAlertSessionId);
+      if (found) return found;
+    }
+    return dueSessionsToday[0] || null;
+  }, [manualAlertSessionId, activeTenantDb.sessions, dueSessionsToday]);
+
+  const pendingAlertCount = manualAlertSessionId
+    ? Math.max(1, dueSessionsToday.length)
+    : dueSessionsToday.length;
+
+  const triggerSessionAlert = (session: ScheduledSession) => {
+    setManualAlertSessionId(session.id);
+  };
+
+  const resolveSessionAlert = async (payload: {
+    sessionId: string;
+    outcome: 'completed' | 'not_completed' | 'rescheduled';
+    attendanceStatus?: AttendanceStatus;
+    rescheduleDate?: string;
+    rescheduleDayOfWeek?: string;
+    rescheduleDayNameAr?: string;
+    rescheduleDayNum?: number;
+    rescheduleEgyptTime?: string;
+    rescheduleStudentTime?: string;
+    studentTimeManual?: boolean;
+    notes?: string;
+  }) => {
+    const todayEgypt = getEgyptDateString();
+    if (payload.outcome === 'completed') {
+      await completeSession(payload.sessionId, payload.attendanceStatus || 'present', payload.notes);
+    } else if (payload.outcome === 'not_completed') {
+      if (payload.attendanceStatus) {
+        await completeSession(payload.sessionId, payload.attendanceStatus, payload.notes);
+      } else {
+        updateDatabaseState(
+          (draft) => {
+            const s = draft.sessions.find((x) => x.id === payload.sessionId);
+            if (s) {
+              s.status = 'cancelled';
+              s.lastConfirmationDate = todayEgypt;
+              s.confirmationStatus = 'not_completed';
+              if (payload.notes) s.notes = payload.notes;
+            }
+          },
+          { module: 'scheduling', actionType: 'workflow', actionAr: 'تسجيل حصة لم تتم (ملغاة)' }
+        );
+      }
+    } else if (payload.outcome === 'rescheduled') {
+      updateDatabaseState(
+        (draft) => {
+          const s = draft.sessions.find((x) => x.id === payload.sessionId);
+          if (s) {
+            const newEgyptTime = normalizeTo24H(payload.rescheduleEgyptTime || s.startTime || '17:00');
+            const { endTime24 } = calculateEndTime(newEgyptTime, s.durationMinutes || 60);
+            s.status = 'rescheduled';
+            s.lastConfirmationDate = todayEgypt;
+            s.confirmationStatus = 'rescheduled';
+            s.rescheduledToDate = payload.rescheduleDate || todayEgypt;
+            s.rescheduledToTime = newEgyptTime;
+            s.startTime = newEgyptTime;
+            s.egyptTime = newEgyptTime;
+            s.endTime = endTime24;
+            if (payload.rescheduleStudentTime) {
+              s.studentTime = normalizeTo24H(payload.rescheduleStudentTime);
+              s.studentTimeManual = Boolean(payload.studentTimeManual);
+            }
+            if (payload.rescheduleDayOfWeek) s.dayOfWeek = payload.rescheduleDayOfWeek;
+            if (payload.rescheduleDayNameAr) s.dayNameAr = payload.rescheduleDayNameAr;
+            if (typeof payload.rescheduleDayNum === 'number') s.dayNum = payload.rescheduleDayNum;
+            s.notes = `مؤجلة إلى ${payload.rescheduleDayNameAr || ''} ${payload.rescheduleDate || ''} الساعة ${newEgyptTime}${payload.notes ? ` — ${payload.notes}` : ''}`;
+          }
+        },
+        { module: 'scheduling', actionType: 'workflow', actionAr: 'تأجيل حصة وتسجيل موعد جديد' }
+      );
+    }
+
+    if (manualAlertSessionId === payload.sessionId) {
+      setManualAlertSessionId(null);
+    }
+  };
+
+  // Intercept navigation while a mandatory session alert is active so user cannot leave without recording!
+  const handleSetActiveModule = (mod: string) => {
+    if (activeAlertSession) {
+      setGlobalGuardNotice('يجب تسجيل حالة الحصة الظاهرة في التنبيه (تمت / لم تتم / مؤجلة) قبل الانتقال إلى قائمة أخرى.');
+      return;
+    }
+    setActiveModule(mod);
+  };
+
   const activeKpis = React.useMemo(() => {
     return computeLocalKPIs(activeTenantDb);
   }, [activeTenantDb]);
@@ -2160,7 +2737,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         isMobileMenuOpen,
         setIsMobileMenuOpen,
         activeModule,
-        setActiveModule,
+        setActiveModule: handleSetActiveModule,
         activeCycle,
         selectedMonth,
         selectedYear,
@@ -2185,6 +2762,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         changeUserPassword,
         resetDatabase,
         importBackup,
+        canPermanentlyDelete,
+        isSessionLocked,
+        sessionLockReason,
+        unlockSession,
+        lockSessionNow,
+        restoreAuditLogEntry,
+        globalGuardNotice,
+        clearGlobalGuardNotice: () => setGlobalGuardNotice(null),
+        activeAlertSession,
+        pendingAlertCount,
+        triggerSessionAlert,
+        resolveSessionAlert,
         isSyncing,
         reloadData,
         cloudDbStatus,
