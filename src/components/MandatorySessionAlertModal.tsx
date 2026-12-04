@@ -33,6 +33,8 @@ export const MandatorySessionAlertModal: React.FC = () => {
     activeAlertSession,
     pendingAlertCount,
     resolveSessionAlert,
+    role,
+    currentUser,
     db,
   } = useApp();
 
@@ -65,7 +67,11 @@ export const MandatorySessionAlertModal: React.FC = () => {
     const baseEgypt = normalizeTo24H(activeAlertSession.egyptTime || activeAlertSession.startTime || '17:00');
     setRescheduleEgyptTime(baseEgypt);
     const conv = convertEgyptTimeToCountry(baseEgypt, studentCountry);
-    setRescheduleStudentTime(activeAlertSession.studentTime || conv.time24);
+    const savedTimeStr =
+      typeof activeAlertSession.studentTime === 'string'
+        ? activeAlertSession.studentTime
+        : (activeAlertSession.studentTime as any)?.time24;
+    setRescheduleStudentTime(savedTimeStr || conv.time24);
     setStudentTimeManual(false);
     setNotes('');
   }, [activeAlertSession?.id, studentCountry]);
@@ -77,11 +83,15 @@ export const MandatorySessionAlertModal: React.FC = () => {
     }
   }, [rescheduleEgyptTime, studentCountry, studentTimeManual]);
 
-  if (!activeAlertSession) return null;
+  if (!activeAlertSession || role === 'super_admin' || currentUser?.role === 'super_admin') return null;
 
   const egyptTime24 = normalizeTo24H(activeAlertSession.egyptTime || activeAlertSession.startTime || '17:00');
   const converted = convertEgyptTimeToCountry(egyptTime24, studentCountry);
-  const displayStudentTime = activeAlertSession.studentTime || converted.time24;
+  const savedStudentTimeStr =
+    typeof activeAlertSession.studentTime === 'string'
+      ? activeAlertSession.studentTime
+      : (activeAlertSession.studentTime as any)?.time24;
+  const displayStudentTime = savedStudentTimeStr || converted.time24;
 
   const handleConfirmCompleted = async () => {
     setSubmitting(true);

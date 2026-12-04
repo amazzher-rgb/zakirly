@@ -2566,10 +2566,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return () => clearInterval(t);
   }, []);
 
+  const isSuperAdmin = role === 'super_admin' || currentUser?.role === 'super_admin';
+
   const dueSessionsToday = React.useMemo(() => {
-    if (!isAuthenticated || isSessionLocked) return [];
+    if (!isAuthenticated || isSessionLocked || isSuperAdmin) return [];
     const staffRoles: UserRole[] = [
-      'super_admin',
       'director_courses',
       'director_curriculum',
       'supervisor',
@@ -2611,21 +2612,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // Trigger once Egypt clock reaches session start time (within current day)
       return nowEgypt.minutesSinceMidnight >= sessMins;
     });
-  }, [activeTenantDb.sessions, isAuthenticated, isSessionLocked, role, currentUser, alertClockTick]);
+  }, [activeTenantDb.sessions, isAuthenticated, isSessionLocked, isSuperAdmin, role, currentUser, alertClockTick]);
 
   const activeAlertSession: ScheduledSession | null = React.useMemo(() => {
+    if (isSuperAdmin) return null;
     if (manualAlertSessionId) {
       const found = (activeTenantDb.sessions || []).find((s) => s.id === manualAlertSessionId);
       if (found) return found;
     }
     return dueSessionsToday[0] || null;
-  }, [manualAlertSessionId, activeTenantDb.sessions, dueSessionsToday]);
+  }, [isSuperAdmin, manualAlertSessionId, activeTenantDb.sessions, dueSessionsToday]);
 
-  const pendingAlertCount = manualAlertSessionId
+  const pendingAlertCount = isSuperAdmin
+    ? 0
+    : manualAlertSessionId
     ? Math.max(1, dueSessionsToday.length)
     : dueSessionsToday.length;
 
   const triggerSessionAlert = (session: ScheduledSession) => {
+    if (isSuperAdmin) return;
     setManualAlertSessionId(session.id);
   };
 
@@ -2698,7 +2703,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Intercept navigation while a mandatory session alert is active so user cannot leave without recording!
   const handleSetActiveModule = (mod: string) => {
-    if (activeAlertSession) {
+    if (activeAlertSession && !isSuperAdmin) {
       setGlobalGuardNotice('يجب تسجيل حالة الحصة الظاهرة في التنبيه (تمت / لم تتم / مؤجلة) قبل الانتقال إلى قائمة أخرى.');
       return;
     }

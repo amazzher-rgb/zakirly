@@ -33,11 +33,18 @@ import { exportToExcel } from '../utils/excelExporter';
 import {
   formatTime12H,
   STUDENT_COUNTRIES,
+  findStudentCountry,
   convertEgyptTimeToCountry,
   getEgyptDateString,
 } from '../utils/timeUtils';
 import { Time12HPicker } from '../components/Time12HPicker';
 import { isArabicNameMatch } from '../utils/accountingUtils';
+
+const extractTime24 = (val: any, fallbackEgyptTime: string, country: string): string => {
+  if (typeof val === 'string' && val.trim()) return val;
+  if (val && typeof val === 'object' && typeof val.time24 === 'string') return val.time24;
+  return convertEgyptTimeToCountry(fallbackEgyptTime, country).time24;
+};
 
 export const WEEK_DAYS = [
   { id: 'all', nameAr: 'جميع الأيام', dayNum: -1 },
@@ -101,7 +108,8 @@ interface UndoAction {
 }
 
 export const SchedulingModule: React.FC = () => {
-  const { db, lang, createSession, completeSession, updateDatabaseState, canPermanentlyDelete, triggerSessionAlert } = useApp();
+  const { db, lang, role, currentUser, createSession, completeSession, updateDatabaseState, canPermanentlyDelete, triggerSessionAlert } = useApp();
+  const isSuperAdmin = role === 'super_admin' || currentUser?.role === 'super_admin';
   const [selectedDayTab, setSelectedDayTab] = useState('all');
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
@@ -208,9 +216,11 @@ export const SchedulingModule: React.FC = () => {
   const [studentId, setStudentId] = useState(db.students[0]?.id || '');
   const [courseId, setCourseId] = useState(db.courseSubjects[0]?.id || '');
   const [startTime, setStartTime] = useState('17:00');
-  const [studentCountry, setStudentCountry] = useState(db.students[0]?.country || 'السعودية');
-  const [studentTime, setStudentTime] = useState(() =>
-    convertEgyptTimeToCountry('17:00', db.students[0]?.country || 'السعودية')
+  const [studentCountry, setStudentCountry] = useState(() =>
+    findStudentCountry(db.students[0]?.country || 'السعودية').nameAr
+  );
+  const [studentTime, setStudentTime] = useState<string>(() =>
+    convertEgyptTimeToCountry('17:00', db.students[0]?.country || 'السعودية').time24
   );
   const [studentTimeManual, setStudentTimeManual] = useState(false);
   const [durationMinutes, setDurationMinutes] = useState(60);
@@ -223,21 +233,33 @@ export const SchedulingModule: React.FC = () => {
   const [editDayId, setEditDayId] = useState('saturday');
   const [editStartTime, setEditStartTime] = useState('17:00');
   const [editStudentCountry, setEditStudentCountry] = useState('السعودية');
-  const [editStudentTime, setEditStudentTime] = useState('17:00');
+  const [editStudentTime, setEditStudentTime] = useState<string>(() =>
+    convertEgyptTimeToCountry('17:00', 'السعودية').time24
+  );
   const [editStudentTimeManual, setEditStudentTimeManual] = useState(false);
   const [editDurationMinutes, setEditDurationMinutes] = useState(60);
   const [editCustomTeamsLink, setEditCustomTeamsLink] = useState('');
 
+  // Live conversion metadata (for offset & day-shift display)
+  const addConversionMeta = useMemo(
+    () => convertEgyptTimeToCountry(startTime, studentCountry),
+    [startTime, studentCountry]
+  );
+  const editConversionMeta = useMemo(
+    () => convertEgyptTimeToCountry(editStartTime, editStudentCountry),
+    [editStartTime, editStudentCountry]
+  );
+
   // Auto-sync Student Time when Egypt Time or Country changes (unless manually overridden)
   useEffect(() => {
     if (!studentTimeManual) {
-      setStudentTime(convertEgyptTimeToCountry(startTime, studentCountry));
+      setStudentTime(convertEgyptTimeToCountry(startTime, studentCountry).time24);
     }
   }, [startTime, studentCountry, studentTimeManual]);
 
   useEffect(() => {
     if (!editStudentTimeManual) {
-      setEditStudentTime(convertEgyptTimeToCountry(editStartTime, editStudentCountry));
+      setEditStudentTime(convertEgyptTimeToCountry(editStartTime, editStudentCountry).time24);
     }
   }, [editStartTime, editStudentCountry, editStudentTimeManual]);
 
@@ -245,9 +267,10 @@ export const SchedulingModule: React.FC = () => {
     setStudentId(newStudentId);
     const stu = db.students.find((s) => s.id === newStudentId);
     if (stu?.country) {
-      setStudentCountry(stu.country);
+      const normalizedCountry = findStudentCountry(stu.country).nameAr;
+      setStudentCountry(normalizedCountry);
       setStudentTimeManual(false);
-      setStudentTime(convertEgyptTimeToCountry(startTime, stu.country));
+      setStudentTime(convertEgyptTimeToCountry(startTime, normalizedCountry).time24);
     }
   };
 
@@ -255,9 +278,10 @@ export const SchedulingModule: React.FC = () => {
     setEditStudentId(newStudentId);
     const stu = db.students.find((s) => s.id === newStudentId);
     if (stu?.country) {
-      setEditStudentCountry(stu.country);
+      const normalizedCountry = findStudentCountry(stu.country).nameAr;
+      setEditStudentCountry(normalizedCountry);
       setEditStudentTimeManual(false);
-      setEditStudentTime(convertEgyptTimeToCountry(editStartTime, stu.country));
+      setEditStudentTime(convertEgyptTimeToCountry(editStartTime, normalizedCountry).time24);
     }
   };
 
@@ -286,10 +310,10 @@ export const SchedulingModule: React.FC = () => {
     const validStudent = db.students.find((s) => s.id === studentId) || db.students[0];
     if (validStudent) {
       setStudentId(validStudent.id);
-      const ctry = validStudent.country || 'السعودية';
+      const ctry = findStudentCountry(validStudent.country || 'السعودية').nameAr;
       setStudentCountry(ctry);
       setStudentTimeManual(false);
-      setStudentTime(convertEgyptTimeToCountry(startTime, ctry));
+      setStudentTime(convertEgyptTimeToCountry(startTime, ctry).time24);
     }
 
     const validCourse = db.courseSubjects.find((c) => c.id === courseId) || db.courseSubjects[0];
@@ -311,11 +335,15 @@ export const SchedulingModule: React.FC = () => {
     const egyptT = session.egyptTime || session.startTime || '17:00';
     setEditStartTime(egyptT);
     const stu = db.students.find((s) => s.id === session.studentId);
-    const ctry = session.studentCountry || stu?.country || 'مصر';
+    const ctry = findStudentCountry(session.studentCountry || stu?.country || 'مصر').nameAr;
     setEditStudentCountry(ctry);
     const isManual = !!session.studentTimeManual;
     setEditStudentTimeManual(isManual);
-    setEditStudentTime(session.studentTime || convertEgyptTimeToCountry(egyptT, ctry));
+    setEditStudentTime(
+      isManual
+        ? extractTime24(session.studentTime, egyptT, ctry)
+        : convertEgyptTimeToCountry(egyptT, ctry).time24
+    );
     setEditDurationMinutes(session.durationMinutes || 60);
     setEditCustomTeamsLink(session.meetingUrl || '');
   };
@@ -558,8 +586,8 @@ export const SchedulingModule: React.FC = () => {
       const dayInfo = getSessionDay(s);
       const stu = db.students.find((st) => st.id === s.studentId);
       const egyptT = s.egyptTime || s.startTime;
-      const stuCountry = s.studentCountry || stu?.country || 'مصر';
-      const stuT = s.studentTime || convertEgyptTimeToCountry(egyptT, stuCountry);
+      const stuCountry = findStudentCountry(s.studentCountry || stu?.country || 'مصر').nameAr;
+      const stuT = extractTime24(s.studentTime, egyptT, stuCountry);
       return {
         'كود الحصة': s.code,
         'يوم الحصة': dayInfo.nameAr,
@@ -1028,7 +1056,7 @@ export const SchedulingModule: React.FC = () => {
                             onDelete={() => setDeletingSessionId(session.id)}
                             onEdit={() => openEditModal(session)}
                             onComplete={() => handleComplete(session)}
-                            onConfirmStatus={() => triggerSessionAlert(session)}
+                            onConfirmStatus={isSuperAdmin ? undefined : () => triggerSessionAlert(session)}
                             onResetSchedule={() => handleResetToScheduled(session)}
                             isCompleting={completingId === session.id}
                           />
@@ -1103,7 +1131,7 @@ export const SchedulingModule: React.FC = () => {
                   onDelete={() => setDeletingSessionId(session.id)}
                   onEdit={() => openEditModal(session)}
                   onComplete={() => handleComplete(session)}
-                  onConfirmStatus={() => triggerSessionAlert(session)}
+                  onConfirmStatus={isSuperAdmin ? undefined : () => triggerSessionAlert(session)}
                   onResetSchedule={() => handleResetToScheduled(session)}
                   isCompleting={completingId === session.id}
                 />
@@ -1286,7 +1314,7 @@ export const SchedulingModule: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setStudentTimeManual(false);
-                            setStudentTime(convertEgyptTimeToCountry(startTime, studentCountry));
+                            setStudentTime(convertEgyptTimeToCountry(startTime, studentCountry).time24);
                           }}
                           className="text-[10px] font-bold text-sky-700 bg-white border border-sky-200 px-2 py-0.5 rounded-lg hover:bg-sky-100 flex items-center gap-1"
                         >
@@ -1305,12 +1333,21 @@ export const SchedulingModule: React.FC = () => {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                       <div>
-                        <label className="block text-slate-700 font-bold mb-1 text-[11px]">دولة الطالب</label>
+                        <label className="block text-slate-700 font-bold mb-1 text-[11px] flex items-center justify-between">
+                          <span>دولة الطالب</span>
+                          <span className="text-[10px] text-sky-700 font-extrabold">
+                            {addConversionMeta.offsetHours === 0
+                              ? 'نفس توقيت مصر'
+                              : `${addConversionMeta.offsetHours > 0 ? '+' : ''}${addConversionMeta.offsetHours} ساعة عن مصر`}
+                          </span>
+                        </label>
                         <select
                           value={studentCountry}
                           onChange={(e) => {
-                            setStudentCountry(e.target.value);
+                            const nextCountry = e.target.value;
+                            setStudentCountry(nextCountry);
                             setStudentTimeManual(false);
+                            setStudentTime(convertEgyptTimeToCountry(startTime, nextCountry).time24);
                           }}
                           className="w-full border border-sky-200 p-2 rounded-xl font-bold bg-white text-slate-800 text-xs"
                         >
@@ -1418,11 +1455,16 @@ export const SchedulingModule: React.FC = () => {
                             {s.status === 'completed' ? 'مكتملة' : 'مجدولة'}
                           </span>
                         </div>
-                        {s.studentTime && (
-                          <div className="text-[10px] font-bold text-sky-700">
-                            {s.studentCountry || 'الطالب'}: {formatTime12H(s.studentTime)}
-                          </div>
-                        )}
+                        <div className="text-[10px] font-bold text-sky-700">
+                          {findStudentCountry(s.studentCountry || 'مصر').nameAr}:{' '}
+                          {formatTime12H(
+                            extractTime24(
+                              s.studentTime,
+                              s.egyptTime || s.startTime || '17:00',
+                              s.studentCountry || 'مصر'
+                            )
+                          )}
+                        </div>
                         <div className="font-bold text-slate-900 truncate">
                           الطالب: {s.studentNameAr}
                         </div>
@@ -1563,7 +1605,7 @@ export const SchedulingModule: React.FC = () => {
                         type="button"
                         onClick={() => {
                           setEditStudentTimeManual(false);
-                          setEditStudentTime(convertEgyptTimeToCountry(editStartTime, editStudentCountry));
+                          setEditStudentTime(convertEgyptTimeToCountry(editStartTime, editStudentCountry).time24);
                         }}
                         className="text-[10px] font-bold text-sky-700 bg-white border border-sky-200 px-2 py-0.5 rounded-lg hover:bg-sky-100 flex items-center gap-1"
                       >
@@ -1582,12 +1624,21 @@ export const SchedulingModule: React.FC = () => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-slate-700 font-bold mb-1 text-[11px]">دولة الطالب</label>
+                      <label className="block text-slate-700 font-bold mb-1 text-[11px] flex items-center justify-between">
+                        <span>دولة الطالب</span>
+                        <span className="text-[10px] text-sky-700 font-extrabold">
+                          {editConversionMeta.offsetHours === 0
+                            ? 'نفس توقيت مصر'
+                            : `${editConversionMeta.offsetHours > 0 ? '+' : ''}${editConversionMeta.offsetHours} ساعة عن مصر`}
+                        </span>
+                      </label>
                       <select
                         value={editStudentCountry}
                         onChange={(e) => {
-                          setEditStudentCountry(e.target.value);
+                          const nextCountry = e.target.value;
+                          setEditStudentCountry(nextCountry);
                           setEditStudentTimeManual(false);
+                          setEditStudentTime(convertEgyptTimeToCountry(editStartTime, nextCountry).time24);
                         }}
                         className="w-full border border-sky-200 p-2 rounded-xl font-bold bg-white text-slate-800 text-xs"
                       >
@@ -1785,9 +1836,10 @@ const SessionCard: React.FC<{
 
   const isStudentNegative = student && typeof student.remainingSessions === 'number' && student.remainingSessions < 0;
   const egyptTimeValue = session.egyptTime || session.startTime;
-  const resolvedCountry = session.studentCountry || student?.country || 'مصر';
-  const resolvedStudentTime =
-    session.studentTime || convertEgyptTimeToCountry(egyptTimeValue, resolvedCountry);
+  const resolvedCountry = findStudentCountry(session.studentCountry || student?.country || 'مصر').nameAr;
+  const resolvedStudentTime = session.studentTimeManual
+    ? extractTime24(session.studentTime, egyptTimeValue, resolvedCountry)
+    : convertEgyptTimeToCountry(egyptTimeValue, resolvedCountry).time24;
 
   return (
     <div

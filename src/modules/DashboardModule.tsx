@@ -32,7 +32,8 @@ import {
 import { getSessionDay } from './SchedulingModule';
 
 export const DashboardModule: React.FC = () => {
-  const { kpis, db, lang, completeSession, triggerSessionAlert, setActiveModule, currencySymbol } = useApp();
+  const { kpis, db, lang, role, currentUser, completeSession, triggerSessionAlert, setActiveModule, currencySymbol } = useApp();
+  const isSuperAdmin = role === 'super_admin' || currentUser?.role === 'super_admin';
   const [completing, setCompleting] = useState(false);
 
   const egyptNow = getEgyptNowInfo();
@@ -316,7 +317,10 @@ export const DashboardModule: React.FC = () => {
                     todaySessions.map((s) => {
                       const st = db.students.find((x) => x.id === s.studentId);
                       const c = findStudentCountry(s.studentCountry || st?.country);
-                      const studentTime = s.studentTime || convertEgyptTimeToCountry(s.egyptTime || s.startTime, c.code).time24;
+                      const savedStr = typeof s.studentTime === 'string' ? s.studentTime : (s.studentTime as any)?.time24;
+                      const studentTime = s.studentTimeManual && savedStr
+                        ? savedStr
+                        : convertEgyptTimeToCountry(s.egyptTime || s.startTime, c.code).time24;
                       return {
                         'اليوم': getSessionDay(s).nameAr,
                         'الطالب': s.studentNameAr,
@@ -349,7 +353,10 @@ export const DashboardModule: React.FC = () => {
                 const studentObj = db.students.find((x) => x.id === session.studentId);
                 const countryInfo = findStudentCountry(session.studentCountry || studentObj?.country);
                 const egyptStart = session.egyptTime || session.startTime;
-                const studentStart = session.studentTime || convertEgyptTimeToCountry(egyptStart, countryInfo.code).time24;
+                const savedStartStr = typeof session.studentTime === 'string' ? session.studentTime : (session.studentTime as any)?.time24;
+                const studentStart = session.studentTimeManual && savedStartStr
+                  ? savedStartStr
+                  : convertEgyptTimeToCountry(egyptStart, countryInfo.code).time24;
 
                 return (
                 <div
@@ -401,13 +408,15 @@ export const DashboardModule: React.FC = () => {
 
                     {(session.status === 'scheduled' || session.status === 'rescheduled') && (
                       <>
-                        <button
-                          onClick={() => triggerSessionAlert(session)}
-                          className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] transition-all flex items-center gap-1"
-                        >
-                          <Bell className="w-3.5 h-3.5" />
-                          <span>تأكيد / تأجيل</span>
-                        </button>
+                        {!isSuperAdmin && (
+                          <button
+                            onClick={() => triggerSessionAlert(session)}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] transition-all flex items-center gap-1"
+                          >
+                            <Bell className="w-3.5 h-3.5" />
+                            <span>تأكيد / تأجيل</span>
+                          </button>
+                        )}
                         <button
                           disabled={completing}
                           onClick={() => handleQuickCompleteSession(session.id)}

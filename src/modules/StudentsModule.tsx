@@ -33,7 +33,7 @@ import { ExcelImportModal } from '../components/ExcelImportModal';
 import { CompletedSessionsDetailsModal } from '../components/CompletedSessionsDetailsModal';
 import { getStudentCompletedSessions } from '../utils/accountingUtils';
 import { CURRENCIES, getCurrencySymbol } from '../utils/currencyUtils';
-import { STUDENT_COUNTRIES, findStudentCountry } from '../utils/timeUtils';
+import { STUDENT_COUNTRIES, findStudentCountry, convertEgyptTimeToCountry } from '../utils/timeUtils';
 
 export const StudentsModule: React.FC = () => {
   const { db, lang, createStudent, updateDatabaseState, searchQuery, setSearchQuery, setActiveModule, activeTenantId, currencySymbol, activeCycle, canPermanentlyDelete } = useApp();
@@ -182,6 +182,16 @@ export const StudentsModule: React.FC = () => {
             ...studentData,
           };
         }
+        // Automatically sync the student's country & local time on their scheduled sessions (unless manually overridden)
+        (draft.sessions || []).forEach((ses) => {
+          if (ses.studentId === editingStudent.id) {
+            ses.studentCountry = countryMeta.nameAr;
+            if (!ses.studentTimeManual) {
+              const baseEgypt = ses.egyptTime || ses.startTime || '17:00';
+              ses.studentTime = convertEgyptTimeToCountry(baseEgypt, countryMeta.code).time24;
+            }
+          }
+        });
       });
     } else {
       await createStudent(studentData);
