@@ -1,5 +1,6 @@
 import { neon, NeonQueryFunction } from '@neondatabase/serverless';
 import { DatabaseState } from '../types';
+import { mergeDatabaseStates } from '../utils/stateMerge';
 
 export const NEON_CONNECTION_STRING =
   'postgresql://neondb_owner:npg_pRLUnPEiv96b@ep-late-rice-ayyenzvz-pooler.c-5.us-east-2.aws.neon.tech/neondb?sslmode=require';
@@ -83,7 +84,7 @@ export async function fetchDirectFromNeon(): Promise<{
     if (rows && rows.length > 0 && rows[0].value) {
       const db = rows[0].value as DatabaseState;
       const ver = Number(rows[0].version) || Number((db as any)?.dataVersion) || 1;
-      (db as any).dataVersion = ver;
+      db.dataVersion = ver;
       return {
         success: true,
         db,
@@ -136,41 +137,132 @@ export async function checkNeonVersion(): Promise<{
   }
 }
 
-// Sequential queue for saves to prevent out-of-order writes
+// Track last rolling backup write so we don't write daily checkpoints on every keystroke
+let lastCheckpointAt = 0;
+
+async function saveDailyBackupCheckpoint(
+  sql: NeonQueryFunction<false, false>,
+  mergedDb: DatabaseState,
+  ver: number
+): Promise<void> {
+  const now = Date.now();
+  if (now - lastCheckpointAt < 15 * 60 * 1000) return;
+  lastCheckpointAt = now;
+  try {
+    const todayKey = `daily_backup_${new Date().toISOString().split('T')[0]}`;
+    const serialized = JSON.stringify(mergedDb);
+    await sql`
+      INSERT INTO app_state_store (key, value, version, updated_at)
+      VALUES (${todayKey}, ${serialized}::jsonb, ${ver}, NOW())
+      ON CONFLICT (key) DO UPDATE
+      SET value = EXCLUDED.value,
+          version = EXCLUDED.version,
+          updated_at = NOW();
+    `;
+  } catch {}
+}
+
+// Sequential queue for saves to prevent out-of-order writes on the same client
 let saveQueue = Promise.resolve<any>(null);
 
 /**
- * Save state directly to Neon Database over HTTPS
+ * Save state directly to Neon Database over HTTPS using atomic Read-Merge-CAS
+ * so concurrent writes across Courses/Curriculum branches or devices NEVER overwrite each other.
  */
-export function saveDirectToNeon(db: DatabaseState): Promise<{
+export function saveDirectToNeon(
+  db: DatabaseState,
+  authoritativeTenantId?: string
+): Promise<{
   success: boolean;
   error?: string;
   updatedAt?: string;
   version?: number;
+  mergedDb?: DatabaseState;
 }> {
   saveQueue = saveQueue.then(async () => {
     try {
       await ensureNeonTableExists();
       const sql = getSql();
-      const serialized = JSON.stringify(db);
 
-      const res = await sql`
-        INSERT INTO app_state_store (key, value, version, updated_at)
-        VALUES ('main_database_state', ${serialized}::jsonb, 1, NOW())
-        ON CONFLICT (key) DO UPDATE
-        SET value = EXCLUDED.value,
-            version = app_state_store.version + 1,
-            updated_at = NOW()
-        RETURNING updated_at::text as updated_at, version;
-      `;
+      const MAX_RETRIES = 4;
+      for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        const existingRows = await sql`
+          SELECT version, value
+          FROM app_state_store
+          WHERE key = 'main_database_state'
+          LIMIT 1;
+        `;
 
-      const row = res && res[0];
-      const newVersion = row ? Number(row.version) : (Number((db as any)?.dataVersion) || 1) + 1;
-      const newUpdatedAt = row ? String(row.updated_at) : new Date().toISOString();
+        if (!existingRows || existingRows.length === 0 || !existingRows[0].value) {
+          const initialPayload: DatabaseState = {
+            ...db,
+            _userModified: true,
+            dataVersion: 1,
+            lastSavedAt: db.lastSavedAt || new Date().toISOString(),
+          };
+          const serialized = JSON.stringify(initialPayload);
+          const inserted = await sql`
+            INSERT INTO app_state_store (key, value, version, updated_at)
+            VALUES ('main_database_state', ${serialized}::jsonb, 1, NOW())
+            ON CONFLICT (key) DO NOTHING
+            RETURNING updated_at::text as updated_at, version;
+          `;
+          if (inserted && inserted.length > 0) {
+            return {
+              success: true,
+              updatedAt: String(inserted[0].updated_at),
+              version: Number(inserted[0].version) || 1,
+              mergedDb: initialPayload,
+            };
+          }
+          continue; // Another client inserted first; retry merge
+        }
+
+        const currentVersion = Number(existingRows[0].version) || 1;
+        const currentCloudDb = existingRows[0].value as DatabaseState;
+
+        const { merged } = mergeDatabaseStates(currentCloudDb, db, {
+          authoritativeTenantId,
+          preferIncoming: true,
+        });
+
+        const nextVersion = Math.max(currentVersion + 1, Number(merged.dataVersion) || 1);
+        merged._userModified = true;
+        merged.dataVersion = nextVersion;
+        merged.lastSavedAt = new Date().toISOString();
+
+        const serialized = JSON.stringify(merged);
+
+        // Optimistic Compare-And-Swap on version so concurrent writers never overwrite each other
+        const updated = await sql`
+          UPDATE app_state_store
+          SET value = ${serialized}::jsonb,
+              version = ${nextVersion},
+              updated_at = NOW()
+          WHERE key = 'main_database_state'
+            AND version = ${currentVersion}
+          RETURNING updated_at::text as updated_at, version;
+        `;
+
+        if (updated && updated.length > 0) {
+          const row = updated[0];
+          const finalVer = Number(row.version) || nextVersion;
+          const finalUpdatedAt = String(row.updated_at || merged.lastSavedAt);
+          merged.dataVersion = finalVer;
+          saveDailyBackupCheckpoint(sql, merged, finalVer).catch(() => {});
+          return {
+            success: true,
+            updatedAt: finalUpdatedAt,
+            version: finalVer,
+            mergedDb: merged,
+          };
+        }
+        // Version changed mid-flight by another client -> loop and re-merge!
+      }
+
       return {
-        success: true,
-        updatedAt: newUpdatedAt,
-        version: newVersion,
+        success: false,
+        error: 'Concurrent save conflict after retries',
       };
     } catch (err: any) {
       console.error('[Neon Direct] Save error:', err);

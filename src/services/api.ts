@@ -98,7 +98,8 @@ export async function fetchServerVersion(): Promise<{
 
 export async function syncStateApi(
   clientDb: DatabaseState,
-  performedBy?: string
+  performedBy?: string,
+  authoritativeTenantId?: string
 ): Promise<{
   success: boolean;
   db?: DatabaseState;
@@ -113,7 +114,7 @@ export async function syncStateApi(
     const res = await fetch(`${base}/api/state/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ db: clientDb, performedBy }),
+      body: JSON.stringify({ db: clientDb, performedBy, authoritativeTenantId }),
     });
     if (!res.ok) return { success: false };
     return await res.json();

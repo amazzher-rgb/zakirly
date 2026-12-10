@@ -53,11 +53,12 @@ export const TrialLessonsModule: React.FC = () => {
     if (!c) return false;
     if (c.tenantId === 'tenant-zakirly-courses') return true;
     if (c.tenantId === 'tenant-zakirly-curriculum') return false;
+    if (c.id && String(c.id).startsWith('cs-crs-')) return true;
     if (c.category === 'language' || (c.code && (c.code.startsWith('CRS') || c.code.startsWith('FRN') || c.code.startsWith('GER')))) {
       return true;
     }
     const title = (c.titleAr || '').toLowerCase();
-    if (title.includes('دبلومة') || title.includes('كورس') || title.includes('فرنسية') || title.includes('ألمانية') || title.includes('delf') || title.includes('goethe') || title.includes('برمجة') || title.includes('مهارات')) {
+    if (title.includes('دبلومة') || title.includes('كورس') || title.includes('فرنسية') || title.includes('ألمانية') || title.includes('delf') || title.includes('goethe') || title.includes('برمجة') || title.includes('مهارات') || title.includes('german')) {
       return true;
     }
     return false;
@@ -67,6 +68,8 @@ export const TrialLessonsModule: React.FC = () => {
   const isCourseTrial = (trial: TrialLesson): boolean => {
     if (!trial) return false;
     if (trial.tenantId === 'tenant-zakirly-courses') return true;
+    if (trial.id && String(trial.id).startsWith('tr-crs-')) return true;
+    if (trial.courseId && String(trial.courseId).startsWith('cs-crs-')) return true;
     if (trial.tenantId === 'tenant-zakirly-curriculum') return false;
 
     // Check linked course subject
@@ -77,7 +80,7 @@ export const TrialLessonsModule: React.FC = () => {
 
     // Check course title keywords
     const title = (trial.courseTitleAr || '').toLowerCase();
-    if (title.includes('دبلومة') || title.includes('كورس') || title.includes('فرنسية') || title.includes('ألمانية') || title.includes('delf') || title.includes('goethe') || title.includes('برمجة') || title.includes('مهارات')) {
+    if (title.includes('دبلومة') || title.includes('كورس') || title.includes('فرنسية') || title.includes('ألمانية') || title.includes('delf') || title.includes('goethe') || title.includes('برمجة') || title.includes('مهارات') || title.includes('german')) {
       return true;
     }
     return false;
@@ -201,10 +204,17 @@ export const TrialLessonsModule: React.FC = () => {
       createdAt: new Date().toISOString().split('T')[0],
     };
 
-    updateDatabaseState((draft) => {
-      if (!draft.trialLessons) draft.trialLessons = [];
-      draft.trialLessons.unshift(newTrial);
-    });
+    updateDatabaseState(
+      (draft) => {
+        if (!draft.trialLessons) draft.trialLessons = [];
+        draft.trialLessons.unshift(newTrial);
+      },
+      {
+        module: 'trial_lessons',
+        actionType: 'create',
+        actionAr: `حجز حصة تجريبية (${targetDepartment === 'courses' ? 'الكورسات' : 'المناهج'}) للطالب ${studentNameAr.trim()}`,
+      }
+    );
 
     // Automatically switch active tab & active tenant to match where the trial was added
     setActiveTab(targetDepartment);
@@ -223,12 +233,20 @@ export const TrialLessonsModule: React.FC = () => {
       setDeletingTrialId(null);
       return;
     }
-    updateDatabaseState((draft) => {
-      const idx = (draft.trialLessons || []).findIndex((t) => t.id === id);
-      if (idx !== -1) {
-        draft.trialLessons.splice(idx, 1);
+    const targetName = (db.trialLessons || []).find((t) => t.id === id)?.studentNameAr || id;
+    updateDatabaseState(
+      (draft) => {
+        const idx = (draft.trialLessons || []).findIndex((t) => t.id === id);
+        if (idx !== -1) {
+          draft.trialLessons.splice(idx, 1);
+        }
+      },
+      {
+        module: 'trial_lessons',
+        actionType: 'delete',
+        actionAr: `حذف حصة تجريبية للطالب: ${targetName}`,
       }
-    });
+    );
     setDeletingTrialId(null);
   };
 

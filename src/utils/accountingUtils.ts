@@ -624,7 +624,8 @@ export function groupAttendanceByDaysInCycle(
   // Map by exact date
   const recordsByDate = new Map<string, AttendanceRecord[]>();
   filtered.forEach((rec) => {
-    const d = rec.date.split('T')[0];
+    const d = (rec.date || '').split('T')[0];
+    if (!d) return;
     if (!recordsByDate.has(d)) {
       recordsByDate.set(d, []);
     }

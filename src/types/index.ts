@@ -328,6 +328,11 @@ export interface DatabaseState {
   trialLessons: TrialLesson[];
   notifications: SystemNotification[];
   auditLogs: AuditLog[];
+  deletedIds?: Record<string, string>;
+  restoredIds?: Record<string, string>;
+  dataVersion?: number;
+  lastSavedAt?: string;
+  _userModified?: boolean;
 }
 
 export interface SystemKPIs {

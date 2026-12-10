@@ -148,11 +148,11 @@ export function savePermanentState(state: DatabaseState): void {
   if (!isValidDatabaseState(state)) return;
 
   try {
-    const enriched: DatabaseState & { _userModified: boolean; lastSavedAt: string; dataVersion: number } = {
+    const enriched: DatabaseState = {
       ...state,
       _userModified: true,
-      lastSavedAt: new Date().toISOString(),
-      dataVersion: ((state as any).dataVersion || 1) + 1,
+      lastSavedAt: state.lastSavedAt || new Date().toISOString(),
+      dataVersion: Number(state.dataVersion) || 1,
     };
 
     const serialized = JSON.stringify(enriched);
@@ -179,6 +179,29 @@ export function savePermanentState(state: DatabaseState): void {
   } catch (err) {
     console.error('Error saving permanent state', err);
   }
+}
+
+// Collect all valid local snapshots across localStorage, backup, legacy, and sessionStorage for rescue merging
+export function loadAllLocalStateSnapshots(): DatabaseState[] {
+  const snapshots: DatabaseState[] = [];
+  const tryRead = (storage: Storage | undefined, key: string) => {
+    try {
+      if (!storage) return;
+      const raw = storage.getItem(key);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (isValidDatabaseState(parsed) && hasUserModifications(parsed)) {
+        snapshots.push(parsed);
+      }
+    } catch {}
+  };
+  if (typeof window !== 'undefined') {
+    tryRead(window.localStorage, PRIMARY_STORAGE_KEY);
+    tryRead(window.localStorage, BACKUP_STORAGE_KEY);
+    tryRead(window.localStorage, LEGACY_STORAGE_KEY);
+    tryRead(window.sessionStorage, PRIMARY_STORAGE_KEY);
+  }
+  return snapshots;
 }
 
 // Load permanent state synchronously from local storage with multi-level fallbacks
@@ -225,9 +248,9 @@ export function loadPermanentState(): DatabaseState {
     console.warn('Failed to load synchronous local state, using initial state', e);
   }
 
-  const initial = JSON.parse(JSON.stringify(initialDatabaseState));
-  (initial as any)._userModified = false;
-  (initial as any).dataVersion = 1;
+  const initial: DatabaseState = JSON.parse(JSON.stringify(initialDatabaseState));
+  initial._userModified = false;
+  initial.dataVersion = 1;
   return initial;
 }
 

@@ -63,13 +63,20 @@ export const SubscriptionsModule: React.FC = () => {
       autoRenewal: true,
     };
 
-    updateDatabaseState((draft) => {
-      draft.subscriptions.unshift(newSub);
-      const st = draft.students.find((s) => s.id === studentId);
-      if (st) {
-        st.remainingSessions = (st.remainingSessions || 0) + Number(totalSessions);
+    updateDatabaseState(
+      (draft) => {
+        draft.subscriptions.unshift(newSub);
+        const st = draft.students.find((s) => s.id === studentId);
+        if (st) {
+          st.remainingSessions = (st.remainingSessions || 0) + Number(totalSessions);
+        }
+      },
+      {
+        module: 'subscriptions',
+        actionType: 'create',
+        actionAr: `تسجيل اشتراك باقة جديدة للطالب ${student.nameAr} (${course.titleAr})`,
       }
-    });
+    );
     setIsAddSubOpen(false);
   };
 
@@ -78,12 +85,20 @@ export const SubscriptionsModule: React.FC = () => {
       setDeletingSubId(null);
       return;
     }
-    updateDatabaseState((draft) => {
-      const idx = draft.subscriptions.findIndex((s) => s.id === id);
-      if (idx !== -1) {
-        draft.subscriptions.splice(idx, 1);
+    const targetName = db.subscriptions.find((s) => s.id === id)?.studentNameAr || id;
+    updateDatabaseState(
+      (draft) => {
+        const idx = draft.subscriptions.findIndex((s) => s.id === id);
+        if (idx !== -1) {
+          draft.subscriptions.splice(idx, 1);
+        }
+      },
+      {
+        module: 'subscriptions',
+        actionType: 'delete',
+        actionAr: `حذف اشتراك باقة للطالب: ${targetName}`,
       }
-    });
+    );
     setDeletingSubId(null);
   };
 
@@ -422,52 +437,59 @@ export const SubscriptionsModule: React.FC = () => {
         };
 
         const handleConfirmRenewal = () => {
-          updateDatabaseState((draft) => {
-            const st = draft.students.find((s) => s.id === selectedSub.studentId);
-            if (st) {
-              st.remainingSessions = (st.remainingSessions || 0) + Number(renewSessions);
-              st.status = 'active';
-              st.packageNameAr = selectedSub.courseTitleAr;
-              st.currency = renewCurrency;
-            }
+          updateDatabaseState(
+            (draft) => {
+              const st = draft.students.find((s) => s.id === selectedSub.studentId);
+              if (st) {
+                st.remainingSessions = (st.remainingSessions || 0) + Number(renewSessions);
+                st.status = 'active';
+                st.packageNameAr = selectedSub.courseTitleAr;
+                st.currency = renewCurrency;
+              }
 
-            const sub = draft.subscriptions.find((s) => s.id === selectedSub.id);
-            if (sub) {
-              sub.remainingSessions = (sub.remainingSessions || 0) + Number(renewSessions);
-              sub.totalSessions = (sub.totalSessions || 0) + Number(renewSessions);
-              sub.price = Number(renewPrice);
-              sub.paidAmount = Number(renewPrice);
-              sub.currency = renewCurrency;
-              sub.status = 'active';
-            }
+              const sub = draft.subscriptions.find((s) => s.id === selectedSub.id);
+              if (sub) {
+                sub.remainingSessions = (sub.remainingSessions || 0) + Number(renewSessions);
+                sub.totalSessions = (sub.totalSessions || 0) + Number(renewSessions);
+                sub.price = Number(renewPrice);
+                sub.paidAmount = Number(renewPrice);
+                sub.currency = renewCurrency;
+                sub.status = 'active';
+              }
 
-            // Create Renewal Invoice/Payment Record
-            const newInvoice: PaymentInvoice = {
-              id: `inv-renew-${Date.now()}`,
-              tenantId: selectedSub.tenantId || activeTenantId || 'tenant-zakirly-main',
-              invoiceNumber: `INV-${Date.now().toString().slice(-6)}`,
-              receiptNumber: `REC-${Date.now().toString().slice(-6)}`,
-              studentId: selectedSub.studentId,
-              studentNameAr: selectedSub.studentNameAr,
-              parentId: student?.parentId || '',
-              parentNameAr: student ? student.parentNameAr || 'ولي أمر الطالب' : 'ولي الأمر',
-              subjectNameAr: selectedSub.courseTitleAr,
-              sessionsCount: Number(renewSessions),
-              amount: Number(renewPrice),
-              paidAmount: Number(renewPrice),
-              remainingAmount: 0,
-              currency: renewCurrency,
-              type: 'subscription' as const,
-              status: 'paid' as const,
-              createdAt: new Date().toISOString().split('T')[0],
-              paidDate: new Date().toISOString().split('T')[0],
-              dueDate: selectedSub.endDate || new Date().toISOString().split('T')[0],
-              paymentMethod: 'bank_transfer',
-              notes: `تجديد باقة حصص (${renewSessions} حصة) - ${selectedSub.courseTitleAr}`,
-            };
-            draft.invoices.unshift(newInvoice);
-            generatePaymentReceiptPDF(newInvoice, 'أكاديمية ذاكرلي', getCurrencySymbol(newInvoice.currency));
-          });
+              // Create Renewal Invoice/Payment Record
+              const newInvoice: PaymentInvoice = {
+                id: `inv-renew-${Date.now()}`,
+                tenantId: selectedSub.tenantId || activeTenantId,
+                invoiceNumber: `INV-${Date.now().toString().slice(-6)}`,
+                receiptNumber: `REC-${Date.now().toString().slice(-6)}`,
+                studentId: selectedSub.studentId,
+                studentNameAr: selectedSub.studentNameAr,
+                parentId: student?.parentId || '',
+                parentNameAr: student ? student.parentNameAr || 'ولي أمر الطالب' : 'ولي الأمر',
+                subjectNameAr: selectedSub.courseTitleAr,
+                sessionsCount: Number(renewSessions),
+                amount: Number(renewPrice),
+                paidAmount: Number(renewPrice),
+                remainingAmount: 0,
+                currency: renewCurrency,
+                type: 'subscription' as const,
+                status: 'paid' as const,
+                createdAt: new Date().toISOString().split('T')[0],
+                paidDate: new Date().toISOString().split('T')[0],
+                dueDate: selectedSub.endDate || new Date().toISOString().split('T')[0],
+                paymentMethod: 'bank_transfer',
+                notes: `تجديد باقة حصص (${renewSessions} حصة) - ${selectedSub.courseTitleAr}`,
+              };
+              draft.invoices.unshift(newInvoice);
+              generatePaymentReceiptPDF(newInvoice, 'أكاديمية ذاكرلي', getCurrencySymbol(newInvoice.currency));
+            },
+            {
+              module: 'subscriptions',
+              actionType: 'update',
+              actionAr: `تجديد باقة (${renewSessions} حصة) للطالب ${selectedSub.studentNameAr}`,
+            }
+          );
 
           setSelectedSub(null);
         };

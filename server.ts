@@ -29,57 +29,75 @@ let serverVersion: number = Number((db as any)?.dataVersion) || 1;
 // Sync from PostgreSQL Database on server boot
 (async () => {
   try {
-    const sqlDb = await loadStateFromSql();
+    const { db: sqlDb, version } = await loadStateFromSql();
     if (sqlDb && Array.isArray(sqlDb.students) && Array.isArray(sqlDb.teachers)) {
       db = sqlDb;
-      serverVersion = Number((sqlDb as any)?.dataVersion) || serverVersion;
-      console.log('Successfully synced database state from PostgreSQL.');
+      serverVersion = Number(version) || Number(sqlDb.dataVersion) || serverVersion;
+      console.log('Successfully synced database state from PostgreSQL (version:', serverVersion, ').');
     } else {
       // Seed initial state into PostgreSQL table
-      await saveStateToSql(db);
+      const saved = await saveStateToSql(db);
+      db = saved.db;
+      serverVersion = saved.version;
     }
   } catch (e) {
     console.warn('Initial PostgreSQL sync deferred:', e);
   }
 })();
 
-function savePersistentDb(data: DatabaseState) {
+async function savePersistentDb(data: DatabaseState, authoritativeTenantId?: string) {
   try {
-    serverVersion++;
-    (data as any)._userModified = true;
-    (data as any).dataVersion = serverVersion;
-    (data as any).lastSavedAt = new Date().toISOString();
-    // Save to PostgreSQL via Drizzle ORM
-    saveStateToSql(data).catch((err) => console.warn('Background PostgreSQL save error:', err));
+    const saved = await saveStateToSql(data, authoritativeTenantId);
+    db = saved.db;
+    serverVersion = saved.version;
   } catch (e) {
     console.error('Failed to save state to PostgreSQL', e);
   }
 }
 
+let isCheckingAutoReset = false;
+
 // Auto-renew completed sessions after 2.5 minutes (150 seconds) so they are automatically scheduled for next week
-function autoResetCompletedSessions(database: DatabaseState) {
-  if (!database || !Array.isArray(database.sessions)) return;
-  const now = Date.now();
-  const AUTO_RESET_MS = 150 * 1000;
-  let modified = false;
-  database.sessions.forEach((s) => {
-    if (s.status === 'completed' && s.completedAt) {
-      const elapsed = now - new Date(s.completedAt).getTime();
-      if (elapsed >= AUTO_RESET_MS) {
-        s.status = 'scheduled';
-        modified = true;
-      }
+async function autoResetCompletedSessions() {
+  if (isCheckingAutoReset) return;
+  isCheckingAutoReset = true;
+  try {
+    const { db: latestSqlDb, version } = await loadStateFromSql();
+    const targetDb =
+      latestSqlDb && Array.isArray(latestSqlDb.sessions) ? latestSqlDb : db;
+    if (!targetDb || !Array.isArray(targetDb.sessions)) return;
+
+    if (latestSqlDb && version > 0) {
+      db = latestSqlDb;
+      serverVersion = Math.max(serverVersion, version);
     }
-  });
-  if (modified) {
-    savePersistentDb(database);
+
+    const now = Date.now();
+    const AUTO_RESET_MS = 150 * 1000;
+    let modified = false;
+    targetDb.sessions.forEach((s) => {
+      if (s.status === 'completed' && s.completedAt) {
+        const elapsed = now - new Date(s.completedAt).getTime();
+        if (elapsed >= AUTO_RESET_MS) {
+          s.status = 'scheduled';
+          modified = true;
+        }
+      }
+    });
+    if (modified) {
+      await savePersistentDb(targetDb);
+    }
+  } catch (err) {
+    console.warn('autoResetCompletedSessions skipped:', err);
+  } finally {
+    isCheckingAutoReset = false;
   }
 }
 
-// Periodically check for auto-renewal every 10 seconds
+// Periodically check for auto-renewal every 15 seconds (always merging against latest SQL)
 setInterval(() => {
-  autoResetCompletedSessions(db);
-}, 10000);
+  autoResetCompletedSessions();
+}, 15000);
 
 // Server-Sent Events (SSE) connected clients array for Real-Time Sync
 const sseClients: { id: string; res: Response }[] = [];
@@ -147,7 +165,8 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: '25mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
   // CORS middleware for cross-origin synchronization across devices and domains (GitHub Pages, mobile, laptop)
   app.use((req: Request, res: Response, next) => {
@@ -191,25 +210,32 @@ async function startServer() {
 
   // --- REST API ENDPOINTS ---
 
-  // Check current server version for lightweight polling sync
-  app.get('/api/state/version', (req: Request, res: Response) => {
+  // Check current server version for lightweight polling sync (reads authoritative SQL version)
+  app.get('/api/state/version', async (req: Request, res: Response) => {
+    try {
+      const { db: sqlDb, version } = await loadStateFromSql();
+      if (sqlDb && version > 0) {
+        db = sqlDb;
+        serverVersion = version;
+      }
+    } catch {}
     res.json({
       success: true,
       version: serverVersion,
-      lastSavedAt: (db as any)?.lastSavedAt || new Date().toISOString(),
+      lastSavedAt: db?.lastSavedAt || new Date().toISOString(),
     });
   });
 
   // Get Complete Database State
-  app.get('/api/state', (req: Request, res: Response) => {
-    autoResetCompletedSessions(db);
+  app.get('/api/state', async (req: Request, res: Response) => {
+    await autoResetCompletedSessions();
     const kpis = calculateKPIs(db);
     res.json({
       success: true,
       db,
       kpis,
       version: serverVersion,
-      lastSavedAt: (db as any)?.lastSavedAt || new Date().toISOString(),
+      lastSavedAt: db?.lastSavedAt || new Date().toISOString(),
     });
   });
 
@@ -288,22 +314,19 @@ async function startServer() {
     }
   });
 
-  // Sync state from client (Authoritative update across all devices)
+  // Sync state from client (Atomic lossless merge across all devices & branches)
   app.post('/api/state/sync', async (req: Request, res: Response) => {
     try {
       const payload = req.body;
       const clientDb = payload?.db || payload;
       const performedBy = payload?.performedBy || req.body?.performedBy || 'مستخدم النظام';
+      const authoritativeTenantId = payload?.authoritativeTenantId;
 
       if (clientDb && Array.isArray(clientDb.students) && Array.isArray(clientDb.teachers)) {
-        serverVersion++;
-        (clientDb as any)._userModified = true;
-        (clientDb as any).dataVersion = serverVersion;
-        (clientDb as any).lastSavedAt = new Date().toISOString();
-        db = clientDb;
-
-        // Persist to PostgreSQL (Cloud SQL / Neon)
-        await saveStateToSql(db);
+        // Persist to PostgreSQL via atomic merge (Cloud SQL / Neon)
+        const saved = await saveStateToSql(clientDb, authoritativeTenantId);
+        db = saved.db;
+        serverVersion = saved.version;
 
         const kpis = calculateKPIs(db);
 
@@ -323,7 +346,7 @@ async function startServer() {
           db,
           kpis,
           version: serverVersion,
-          lastSavedAt: (db as any)?.lastSavedAt,
+          lastSavedAt: db?.lastSavedAt,
         });
       } else {
         res.status(400).json({ success: false, message: 'بيانات غير صالحة للمزامنة' });
@@ -357,11 +380,13 @@ async function startServer() {
   });
 
   // Import Database JSON Backup
-  app.post('/api/backup/import', (req: Request, res: Response) => {
+  app.post('/api/backup/import', async (req: Request, res: Response) => {
     try {
       const importedData = req.body;
       if (importedData && importedData.students && importedData.teachers) {
-        db = importedData;
+        const saved = await saveStateToSql(importedData);
+        db = saved.db;
+        serverVersion = saved.version;
         const event: RealtimeEvent = {
           type: 'MUTATION',
           entity: 'system',

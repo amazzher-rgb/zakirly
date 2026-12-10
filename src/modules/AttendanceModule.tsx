@@ -23,6 +23,7 @@ import {
   Upload,
   Check,
   ShieldAlert,
+  RefreshCw,
 } from 'lucide-react';
 import {
   groupAttendanceByDaysInCycle,
@@ -61,7 +62,7 @@ const STATUS_META: Record<AttendanceStatus, { labelAr: string; shortAr: string; 
 };
 
 export const AttendanceModule: React.FC = () => {
-  const { db, lang, activeCycle, activeTenantId, currentUser, role, canPermanentlyDelete, updateDatabaseState } = useApp();
+  const { db, lang, activeCycle, activeTenantId, currentUser, role, canPermanentlyDelete, updateDatabaseState, reloadData, isSyncing } = useApp();
 
   const [showOnlyWithSessions, setShowOnlyWithSessions] = useState(true);
   const [scopeMode, setScopeMode] = useState<'cycle' | 'all'>('cycle');
@@ -171,6 +172,32 @@ export const AttendanceModule: React.FC = () => {
     () => displayedGroups.flatMap((g) => g.records),
     [displayedGroups]
   );
+
+  // Detect records belonging to other dates outside activeCycle so they never appear "missing"
+  const { cycleRecordCount, outsideCycleCount } = useMemo(() => {
+    const allRecs = db.attendance || [];
+    let inCycle = 0;
+    allRecs.forEach((rec) => {
+      const d = (rec.date || '').split('T')[0];
+      if (d >= activeCycle.startDate && d <= activeCycle.endDate) {
+        inCycle++;
+      }
+    });
+    return {
+      cycleRecordCount: inCycle,
+      outsideCycleCount: Math.max(0, allRecs.length - inCycle),
+    };
+  }, [db.attendance, activeCycle]);
+
+  const showAllDatesExpanded = () => {
+    setScopeMode('all');
+    const nextOpen: Record<string, boolean> = {};
+    (db.attendance || []).forEach((rec) => {
+      const d = (rec.date || getEgyptDateString()).split('T')[0];
+      if (d) nextOpen[d] = true;
+    });
+    setOpenDates((prev) => ({ ...prev, ...nextOpen }));
+  };
 
   const exportAttendanceRows = (records: AttendanceRecord[], fileLabel: string) => {
     const rows = records.map((att, idx) => {
@@ -471,6 +498,21 @@ export const AttendanceModule: React.FC = () => {
 
           <button
             type="button"
+            disabled={isSyncing}
+            onClick={async () => {
+              await reloadData();
+              setFeedbackMsg('تم تحديث ومزامنة شيت الحضور واسترداد أي سجلات محفوظة بنجاح.');
+              setTimeout(() => setFeedbackMsg(null), 4000);
+            }}
+            className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            title="تحديث الشيت ومزامنة السحابة واسترداد السجلات المحفوظة"
+          >
+            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+            <span>{isSyncing ? 'جاري التحديث...' : 'تحديث واسترداد'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setModalError(null);
               if (db.students.length > 0) setStudentId(db.students[0].id);
@@ -488,6 +530,22 @@ export const AttendanceModule: React.FC = () => {
 
       {/* Global Accounting Cycle Selector Bar */}
       <AccountingCycleSelectorBar />
+
+      {/* Outside-Cycle Visibility Banner so older/newer records never seem disappeared */}
+      {scopeMode === 'cycle' && outsideCycleCount > 0 && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-950 p-3.5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs shadow-xs">
+          <div className="font-bold">
+            يوجد <strong className="text-amber-900 font-black">{outsideCycleCount} سجل حضور</strong> مسجل بتواريخ أخرى خارج نطاق ({activeCycle.shortLabelAr}) — بينما المعروض في الدورة الحالية ({cycleRecordCount} سجل).
+          </div>
+          <button
+            type="button"
+            onClick={showAllDatesExpanded}
+            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-extrabold transition-all shrink-0 cursor-pointer"
+          >
+            عرض جميع التواريخ ({(db.attendance || []).length} سجل)
+          </button>
+        </div>
+      )}
 
       {/* Stats Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">

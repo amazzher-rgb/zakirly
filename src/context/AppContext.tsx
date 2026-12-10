@@ -34,10 +34,11 @@ import {
 import {
   savePermanentState,
   loadPermanentState,
-  shouldPreserveClientState,
+  loadAllLocalStateSnapshots,
   hasUserModifications,
   loadFromIndexedDB,
 } from '../utils/persistentStorage';
+import { mergeDatabaseStates, makeTombstoneKey } from '../utils/stateMerge';
 import {
   fetchState,
   fetchServerVersion,
@@ -445,56 +446,47 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const currencySymbol = getCurrencySymbol(currency);
 
   const setCurrency = (newCurrencyCode: string) => {
-    setDb((prev) => {
-      const next = {
-        ...prev,
-        tenants: (prev.tenants || []).map((t) =>
+    updateDatabaseState(
+      (draft) => {
+        draft.tenants = (draft.tenants || []).map((t) =>
           t.id === activeTenantId ? { ...t, currency: newCurrencyCode } : t
-        ),
-      };
-      savePermanentState(next);
-      syncStateApi(next, currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام').catch(() => {});
-      return next;
-    });
+        );
+      },
+      { module: 'settings', actionType: 'update', actionAr: `تغيير العملة المعتمدة إلى ${newCurrencyCode}` }
+    );
   };
 
-  // Global Accounting Cycle State Persistence
+  // Global Accounting Cycle State Persistence (auto-resets to current active cycle on a new day so recent data is never hidden)
   const defaultCycle = getCurrentAccountingCycle();
-  const [selectedMonth, setSelectedMonth] = useState<number>(() => {
+  const readSavedCycleForToday = () => {
     try {
       const saved = localStorage.getItem('zakirly_cycle_v1');
-      if (saved) return JSON.parse(saved).month || defaultCycle.month;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.savedDate === getEgyptDateString()) {
+          return parsed;
+        }
+      }
     } catch {}
-    return defaultCycle.month;
-  });
-  const [selectedYear, setSelectedYear] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('zakirly_cycle_v1');
-      if (saved) return JSON.parse(saved).year || defaultCycle.year;
-    } catch {}
-    return defaultCycle.year;
-  });
-  const [customStartDate, setCustomStartDate] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('zakirly_cycle_v1');
-      if (saved) return JSON.parse(saved).startDate || defaultCycle.startDate;
-    } catch {}
-    return defaultCycle.startDate;
-  });
-  const [customEndDate, setCustomEndDate] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('zakirly_cycle_v1');
-      if (saved) return JSON.parse(saved).endDate || defaultCycle.endDate;
-    } catch {}
-    return defaultCycle.endDate;
-  });
-  const [isCustomDates, setIsCustomDates] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('zakirly_cycle_v1');
-      if (saved) return Boolean(JSON.parse(saved).isCustomDates);
-    } catch {}
-    return false;
-  });
+    return null;
+  };
+  const initialSavedCycle = readSavedCycleForToday();
+
+  const [selectedMonth, setSelectedMonth] = useState<number>(
+    () => initialSavedCycle?.month || defaultCycle.month
+  );
+  const [selectedYear, setSelectedYear] = useState<number>(
+    () => initialSavedCycle?.year || defaultCycle.year
+  );
+  const [customStartDate, setCustomStartDate] = useState<string>(
+    () => initialSavedCycle?.startDate || defaultCycle.startDate
+  );
+  const [customEndDate, setCustomEndDate] = useState<string>(
+    () => initialSavedCycle?.endDate || defaultCycle.endDate
+  );
+  const [isCustomDates, setIsCustomDates] = useState<boolean>(
+    () => Boolean(initialSavedCycle?.isCustomDates)
+  );
 
   const setCycleMonthYear = (m: number, y: number) => {
     setSelectedMonth(m);
@@ -535,6 +527,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           startDate: customStartDate,
           endDate: customEndDate,
           isCustomDates,
+          savedDate: getEgyptDateString(),
         })
       );
     } catch (e) {}
@@ -960,21 +953,41 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const nextDb: DatabaseState = JSON.parse(JSON.stringify(prevDb));
       updater(nextDb);
 
-      // 1. Enforce Super-Admin-Only Permanent Deletion across all tracked collections
+      // 1. Enforce Super-Admin-Only Permanent Deletion & track persistent tombstones across all tracked collections
       let blockedUnauthorizedDelete = false;
-      if (role !== 'super_admin' && !auditOptions?.allowSystemDeletion) {
-        TRACKED_COLLECTIONS.forEach(({ key }) => {
-          const prevArr = Array.isArray((prevDb as any)[key]) ? (prevDb as any)[key] : [];
-          const nextArr = Array.isArray((nextDb as any)[key]) ? (nextDb as any)[key] : [];
-          const nextIds = new Set(nextArr.map((item: any) => item?.id).filter(Boolean));
-          const removedItems = prevArr.filter((item: any) => item?.id && !nextIds.has(item.id));
-          if (removedItems.length > 0) {
+      const nowIso = new Date().toISOString();
+      if (!nextDb.deletedIds || typeof nextDb.deletedIds !== 'object') nextDb.deletedIds = {};
+      if (!nextDb.restoredIds || typeof nextDb.restoredIds !== 'object') nextDb.restoredIds = {};
+
+      TRACKED_COLLECTIONS.forEach(({ key }) => {
+        const prevArr = Array.isArray((prevDb as any)[key]) ? (prevDb as any)[key] : [];
+        const nextArr = Array.isArray((nextDb as any)[key]) ? (nextDb as any)[key] : [];
+        const nextIds = new Set(nextArr.map((item: any) => item?.id).filter(Boolean));
+        const removedItems = prevArr.filter((item: any) => item?.id && !nextIds.has(item.id));
+        if (removedItems.length > 0) {
+          if (role !== 'super_admin' && !auditOptions?.allowSystemDeletion) {
             blockedUnauthorizedDelete = true;
             // Restore removed items so non-super-admins can NEVER permanently delete records
             (nextDb as any)[key] = [...nextArr, ...removedItems];
+          } else {
+            // Super admin or system deletion: record persistent tombstone so merges respect the deletion
+            removedItems.forEach((item: any) => {
+              const tKey = makeTombstoneKey(key, item.id);
+              nextDb.deletedIds![tKey] = nowIso;
+            });
+          }
+        }
+        // If any previously deleted item ID was re-added/restored, mark restored
+        nextArr.forEach((item: any) => {
+          if (item?.id) {
+            const tKey = makeTombstoneKey(key, item.id);
+            if (nextDb.deletedIds![tKey]) {
+              delete nextDb.deletedIds![tKey];
+              nextDb.restoredIds![tKey] = nowIso;
+            }
           }
         });
-      }
+      });
 
       if (blockedUnauthorizedDelete) {
         setGlobalGuardNotice('الحذف النهائي للبيانات مسموح فقط لمدير النظام الأقصى (Super Admin). لم يتم حذف السجل.');
@@ -985,7 +998,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const actorName =
           currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام';
         const actorEmail = currentUser?.email || '';
-        const nowIso = new Date().toISOString();
         const generatedLogs: AuditLog[] = [];
 
         TRACKED_COLLECTIONS.forEach(({ key, labelAr, module: colModule }) => {
@@ -1103,14 +1115,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         if (generatedLogs.length > 0) {
           if (!Array.isArray(nextDb.auditLogs)) nextDb.auditLogs = [];
-          nextDb.auditLogs = [...generatedLogs, ...nextDb.auditLogs].slice(0, 500);
+          nextDb.auditLogs = [...generatedLogs, ...nextDb.auditLogs].slice(0, 2000);
         }
       }
 
-      (nextDb as any)._userModified = true;
-      const newVersion = Math.max(Number((prevDb as any).dataVersion) || 1, currentVersionRef.current || 1) + 1;
-      (nextDb as any).dataVersion = newVersion;
-      (nextDb as any).lastSavedAt = new Date().toISOString();
+      nextDb._userModified = true;
+      const newVersion = Math.max(Number(prevDb.dataVersion) || 1, currentVersionRef.current || 1) + 1;
+      nextDb.dataVersion = newVersion;
+      nextDb.lastSavedAt = nowIso;
       currentVersionRef.current = newVersion;
       setKpis(computeLocalKPIs(nextDb));
       savePermanentState(nextDb);
@@ -1120,14 +1132,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         broadcastChannelRef.current?.postMessage({
           type: 'CROSS_TAB_SYNC',
           version: newVersion,
-          updatedAt: (nextDb as any).lastSavedAt,
+          updatedAt: nextDb.lastSavedAt,
           db: nextDb,
         });
       } catch {}
 
-      // 1. Save directly to Neon over HTTPS with in-flight guard so polls never overwrite local edits!
+      // Serialized atomic Read-Merge-CAS save directly to Neon, then notify Express for SSE broadcast (NO racing parallel SQL overwrites!)
+      const performedByName = currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام';
       pendingSavesRef.current += 1;
-      saveDirectToNeon(nextDb)
+      saveDirectToNeon(nextDb, activeTenantId)
         .then((r) => {
           if (r.success) {
             setIsRealtimeConnected(true);
@@ -1137,23 +1150,33 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             if (r.version) {
               currentVersionRef.current = Math.max(currentVersionRef.current, r.version);
             }
+            const authoritativeDb = r.mergedDb || nextDb;
+            // If Neon merge brought in concurrent records from another device/branch, sync them cleanly into React & local storage
+            if (r.mergedDb && pendingSavesRef.current <= 1) {
+              setDb(r.mergedDb);
+              setKpis(computeLocalKPIs(r.mergedDb));
+              savePermanentState(r.mergedDb);
+            }
+            // Notify Express server with the ALREADY MERGED state for SSE broadcast
+            syncStateApi(authoritativeDb, performedByName, activeTenantId).catch(() => {});
+          } else {
+            // Fallback to Express backend server sync if direct Neon HTTPS failed
+            syncStateApi(nextDb, performedByName, activeTenantId)
+              .then((res) => {
+                if (res && res.version) {
+                  currentVersionRef.current = Math.max(currentVersionRef.current, res.version);
+                }
+              })
+              .catch(() => {});
           }
         })
         .catch((err) => {
           console.warn('[Neon Direct] Background save error:', err);
+          syncStateApi(nextDb, performedByName, activeTenantId).catch(() => {});
         })
         .finally(() => {
           pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
         });
-
-      // 2. Also notify the Express backend server (for SSE broadcast)
-      syncStateApi(nextDb, currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام')
-        .then((res) => {
-          if (res && res.version) {
-            currentVersionRef.current = Math.max(currentVersionRef.current, res.version);
-          }
-        })
-        .catch(() => {});
 
       return nextDb;
     });
@@ -1175,8 +1198,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     updateDatabaseState(
       (draft) => {
         const arr: any[] = Array.isArray((draft as any)[colKey]) ? (draft as any)[colKey] : [];
+        const nowIso = new Date().toISOString();
+        if (!draft.deletedIds) draft.deletedIds = {};
+        if (!draft.restoredIds) draft.restoredIds = {};
+
         if (targetLog.actionType === 'delete' && targetLog.beforeSnapshot) {
           const snap = JSON.parse(JSON.stringify(targetLog.beforeSnapshot));
+          snap.updatedAt = nowIso;
+          const tKey = makeTombstoneKey(colKey, snap.id);
+          delete draft.deletedIds[tKey];
+          draft.restoredIds[tKey] = nowIso;
+
           const existsIdx = arr.findIndex((i) => i.id === snap.id);
           if (existsIdx === -1) {
             arr.unshift(snap);
@@ -1186,6 +1218,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           message = `تم استرجاع السجل المحذوف [${getEntityDisplayLabel(snap)}] بنجاح!`;
         } else if (targetLog.actionType === 'update' && targetLog.beforeSnapshot) {
           const snap = JSON.parse(JSON.stringify(targetLog.beforeSnapshot));
+          snap.updatedAt = nowIso;
           const idx = arr.findIndex((i) => i.id === snap.id);
           if (idx !== -1) {
             arr[idx] = snap;
@@ -1203,7 +1236,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const logEntry = (draft.auditLogs || []).find((l) => l.id === logId);
         if (logEntry) {
           logEntry.restored = true;
-          logEntry.restoredAt = new Date().toISOString();
+          logEntry.restoredAt = nowIso;
           logEntry.restoredBy = currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr;
         }
 
@@ -1219,7 +1252,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           actionEn: 'Restored record from audit log',
           module: targetLog.module,
           details: `${message} (مرجع العملية: ${targetLog.actionAr})`,
-          timestamp: new Date().toISOString(),
+          timestamp: nowIso,
           ip: 'client-web',
           entityCollection: colKey,
           entityId: targetLog.entityId,
@@ -1231,29 +1264,37 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return { success: true, message };
   };
 
-  // Authoritative Cloud Database Synchronization across all devices (with strict write-race protection!)
+  // Authoritative Cloud Database Synchronization with Lossless Local Cache Rescue
   const reloadData = async () => {
     if (isSyncingRef.current || pendingSavesRef.current > 0) return;
     try {
       isSyncingRef.current = true;
       setIsSyncing(true);
 
-      const localDb = loadPermanentState();
-      let effectiveClientDb = localDb;
+      // 1. Collect all local cached snapshots (localStorage primary/backup/legacy, sessionStorage, IndexedDB)
+      const localSnapshots = loadAllLocalStateSnapshots();
       try {
         const idbDb = await loadFromIndexedDB();
-        if (idbDb && shouldPreserveClientState(idbDb, localDb)) {
-          effectiveClientDb = idbDb;
+        if (idbDb && hasUserModifications(idbDb)) {
+          localSnapshots.push(idbDb);
         }
       } catch {}
 
-      let activeDb: DatabaseState | null = null;
-      let activeVer = 0;
+      let combinedLocalDb: DatabaseState | null = null;
+      for (const snap of localSnapshots) {
+        combinedLocalDb = combinedLocalDb
+          ? mergeDatabaseStates(combinedLocalDb, snap, { preferIncoming: false }).merged
+          : snap;
+      }
+
+      // 2. Fetch authoritative cloud state from Neon (or Express fallback)
+      let cloudDb: DatabaseState | null = null;
+      let cloudVer = 0;
 
       const neonRes = await fetchDirectFromNeon();
       if (neonRes.success && neonRes.db && Array.isArray(neonRes.db.students) && Array.isArray(neonRes.db.teachers)) {
-        activeDb = neonRes.db;
-        activeVer = Number(neonRes.version) || Number((activeDb as any)?.dataVersion) || 1;
+        cloudDb = neonRes.db;
+        cloudVer = Number(neonRes.version) || Number(cloudDb.dataVersion) || 1;
         if (neonRes.updatedAt) {
           lastSyncedUpdatedAtRef.current = neonRes.updatedAt;
         }
@@ -1261,8 +1302,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         try {
           const data = await fetchState();
           if (data && data.db && Array.isArray(data.db.students) && Array.isArray(data.db.teachers)) {
-            activeDb = data.db;
-            activeVer = Number(data.version) || Number((activeDb as any)?.dataVersion) || 1;
+            cloudDb = data.db;
+            cloudVer = Number(data.version) || Number(cloudDb.dataVersion) || 1;
             if (data.lastSavedAt) {
               lastSyncedUpdatedAtRef.current = data.lastSavedAt;
             }
@@ -1275,17 +1316,48 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return;
       }
 
-      if (activeDb) {
-        setDb(activeDb);
-        setKpis(computeLocalKPIs(activeDb));
-        savePermanentState(activeDb);
-        if (activeVer > 0) {
-          currentVersionRef.current = Math.max(currentVersionRef.current, activeVer);
+      if (cloudDb) {
+        // Lossless merge: preserve ANY non-deleted local cached records missing from cloud!
+        let finalDb = cloudDb;
+        if (combinedLocalDb) {
+          const mergeRes = mergeDatabaseStates(cloudDb, combinedLocalDb, {
+            preferIncoming: false,
+          });
+          finalDb = mergeRes.merged;
+
+          // If this browser held unsynced or overwritten records missing from Neon, rescue & re-upload them!
+          if (mergeRes.rescuedCount > 0) {
+            saveDirectToNeon(finalDb)
+              .then((r) => {
+                if (r.success && r.version) {
+                  currentVersionRef.current = Math.max(currentVersionRef.current, r.version);
+                }
+                if (r.mergedDb) {
+                  setDb(r.mergedDb);
+                  savePermanentState(r.mergedDb);
+                }
+              })
+              .catch(() => {});
+            setGlobalGuardNotice(
+              `تم استرداد وحفظ ${mergeRes.rescuedCount} سجل محفوظة محلياً ومزامنتها تلقائياً مع السحابة لمنع فقدان أي بيانات.`
+            );
+          }
+        }
+
+        setDb(finalDb);
+        setKpis(computeLocalKPIs(finalDb));
+        savePermanentState(finalDb);
+        if (cloudVer > 0) {
+          currentVersionRef.current = Math.max(currentVersionRef.current, cloudVer);
         }
         setIsRealtimeConnected(true);
+      } else if (combinedLocalDb) {
+        setDb(combinedLocalDb);
+        setKpis(computeLocalKPIs(combinedLocalDb));
       } else {
-        setDb(effectiveClientDb);
-        setKpis(computeLocalKPIs(effectiveClientDb));
+        const fallbackDb = loadPermanentState();
+        setDb(fallbackDb);
+        setKpis(computeLocalKPIs(fallbackDb));
       }
     } catch (err) {
       console.warn('Cloud database fetch failed, using local offline cache', err);
@@ -1832,10 +1904,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const runPayroll = async (month: number, year: number) => {
     const cycle = getAccountingCycle(month, year);
-
-    try {
-      runPayrollWorkflow({ month, year, performedBy: ROLE_DEFINITIONS[role].titleAr }).catch(() => {});
-    } catch (e) {}
 
     updateDatabaseState((draft) => {
       const createdPayrolls: any[] = [];

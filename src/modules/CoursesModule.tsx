@@ -26,6 +26,7 @@ export const CoursesModule: React.FC = () => {
   const [trialDate, setTrialDate] = useState(new Date().toISOString().split('T')[0]);
   const [trialTime, setTrialTime] = useState('18:00');
   const [trialSuccessMsg, setTrialSuccessMsg] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
   // Form State
   const [code, setCode] = useState('');
@@ -81,10 +82,17 @@ export const CoursesModule: React.FC = () => {
       createdAt: new Date().toISOString().split('T')[0],
     };
 
-    updateDatabaseState((draft) => {
-      if (!draft.trialLessons) draft.trialLessons = [];
-      draft.trialLessons.unshift(newTrial);
-    });
+    updateDatabaseState(
+      (draft) => {
+        if (!draft.trialLessons) draft.trialLessons = [];
+        draft.trialLessons.unshift(newTrial);
+      },
+      {
+        module: 'trial_lessons',
+        actionType: 'create',
+        actionAr: `حجز حصة تجريبية من قسم الكورسات للطالب (${trialStudentName.trim()})`,
+      }
+    );
 
     setTrialSuccessMsg(`تمت إضافة الحصة التجريبية بنجاح إلى شيت الكورسات للطالب (${trialStudentName})!`);
   };
@@ -158,22 +166,30 @@ export const CoursesModule: React.FC = () => {
     if (!titleAr.trim()) return;
 
     if (editingCourse) {
-      updateDatabaseState((draft) => {
-        const idx = draft.courseSubjects.findIndex((c) => c.id === editingCourse.id);
-        if (idx !== -1) {
-          draft.courseSubjects[idx] = {
-            ...draft.courseSubjects[idx],
-            code,
-            titleAr: titleAr.trim(),
-            titleEn: titleEn.trim() || titleAr.trim(),
-            level,
-            pricePerSession: Number(pricePerSession),
-            suggestedDurationMinutes: Number(suggestedDurationMinutes),
-            status,
-            descriptionAr,
-          };
+      updateDatabaseState(
+        (draft) => {
+          const idx = draft.courseSubjects.findIndex((c) => c.id === editingCourse.id);
+          if (idx !== -1) {
+            draft.courseSubjects[idx] = {
+              ...draft.courseSubjects[idx],
+              code,
+              titleAr: titleAr.trim(),
+              titleEn: titleEn.trim() || titleAr.trim(),
+              level,
+              pricePerSession: Number(pricePerSession),
+              suggestedDurationMinutes: Number(suggestedDurationMinutes),
+              status,
+              descriptionAr,
+            };
+          }
+        },
+        {
+          module: 'courses',
+          actionType: 'update',
+          actionAr: `تعديل ${isCoursesDepartment ? 'كورس' : 'منهج'}: ${titleAr.trim()}`,
         }
-      });
+      );
+      setSaveFeedback(`تم حفظ تعديلات "${titleAr.trim()}" بنجاح في السحابة والذاكرة الدائمة.`);
     } else {
       const newCourse: CourseSubject = {
         id: `cs-${isCoursesDepartment ? 'crs' : 'acad'}-${Date.now()}`,
@@ -188,11 +204,20 @@ export const CoursesModule: React.FC = () => {
         status,
         descriptionAr,
       };
-      updateDatabaseState((draft) => {
-        draft.courseSubjects.unshift(newCourse);
-      });
+      updateDatabaseState(
+        (draft) => {
+          draft.courseSubjects.unshift(newCourse);
+        },
+        {
+          module: 'courses',
+          actionType: 'create',
+          actionAr: `إضافة ${isCoursesDepartment ? 'كورس تدريبي' : 'منهج أكاديمي'}: ${titleAr.trim()}`,
+        }
+      );
+      setSaveFeedback(`تمت إضافة "${titleAr.trim()}" وحفظه بنجاح في قسم ${isCoursesDepartment ? 'الكورسات' : 'المناهج'}.`);
     }
 
+    setTimeout(() => setSaveFeedback(null), 4000);
     setIsModalOpen(false);
   };
 
@@ -201,17 +226,36 @@ export const CoursesModule: React.FC = () => {
       setDeletingCourseId(null);
       return;
     }
-    updateDatabaseState((draft) => {
-      const idx = draft.courseSubjects.findIndex((c) => c.id === id);
-      if (idx !== -1) {
-        draft.courseSubjects.splice(idx, 1);
+    const targetTitle = db.courseSubjects.find((c) => c.id === id)?.titleAr || id;
+    updateDatabaseState(
+      (draft) => {
+        const idx = draft.courseSubjects.findIndex((c) => c.id === id);
+        if (idx !== -1) {
+          draft.courseSubjects.splice(idx, 1);
+        }
+      },
+      {
+        module: 'courses',
+        actionType: 'delete',
+        actionAr: `حذف ${isCoursesDepartment ? 'كورس' : 'منهج'}: ${targetTitle}`,
       }
-    });
+    );
     setDeletingCourseId(null);
   };
 
   return (
     <div className="space-y-6">
+      {saveFeedback && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 p-3.5 rounded-2xl flex items-center justify-between text-xs font-bold shadow-xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{saveFeedback}</span>
+          </div>
+          <button type="button" onClick={() => setSaveFeedback(null)} className="text-emerald-700 hover:text-emerald-950 font-black">
+            ✕
+          </button>
+        </div>
+      )}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
         <div>
           <div className="flex items-center gap-2">
