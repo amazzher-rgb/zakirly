@@ -46,6 +46,12 @@ export interface User {
   status: 'active' | 'inactive';
   linkedEntityId?: string; // studentId, teacherId, or parentId
   lastLogin?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedByRole?: UserRole;
+  updatedAt?: string;
+  restoredAt?: string;
 }
 
 export interface Student {
@@ -75,6 +81,12 @@ export interface Student {
   timezoneOffset?: number;
   notes?: string;
   createdAt: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedByRole?: UserRole;
+  updatedAt?: string;
+  restoredAt?: string;
 }
 
 export interface Parent {
@@ -91,6 +103,12 @@ export interface Parent {
   childrenIds: string[];
   totalDue: number; // total outstanding across children
   createdAt: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedByRole?: UserRole;
+  updatedAt?: string;
+  restoredAt?: string;
 }
 
 export interface Teacher {
@@ -111,6 +129,12 @@ export interface Teacher {
   rating: number; // 1-5
   bio?: string;
   joinedDate: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedByRole?: UserRole;
+  updatedAt?: string;
+  restoredAt?: string;
 }
 
 export interface CourseSubject {

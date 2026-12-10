@@ -35,6 +35,7 @@ export function getItemActivityTime(item: any): number {
   if (!item || typeof item !== 'object') return 0;
   const candidates = [
     item.updatedAt,
+    item.deletedAt,
     item.timestamp,
     item.completedAt,
     item.settledAt,

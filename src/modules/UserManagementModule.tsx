@@ -1,15 +1,26 @@
 import React, { useState, useMemo } from 'react';
 import { useApp, ROLE_DEFINITIONS } from '../context/AppContext';
-import { ShieldCheck, Check, X, Plus, Edit2, Trash2, Key, Eye, EyeOff, Download, Upload, Search } from 'lucide-react';
+import { ShieldCheck, Check, X, Plus, Edit2, Trash2, Key, Eye, EyeOff, Download, Upload, Search, RotateCcw } from 'lucide-react';
 import { UserRole } from '../types';
 import { exportToExcel } from '../utils/excelExporter';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 
 export const UserManagementModule: React.FC = () => {
-  const { lang, db, canPermanentlyDelete, updateDatabaseState } = useApp();
+  const {
+    lang,
+    db,
+    currentUser,
+    canPermanentlyDelete,
+    updateDatabaseState,
+    softDeletedMembers,
+    softDeleteMember,
+    restoreSoftDeletedMember,
+    permanentlyDeleteMember,
+  } = useApp();
 
   const [isAddUserOpen, setIsAddUserOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [changePasswordUserId, setChangePasswordUserId] = useState<string | null>(null);
@@ -46,7 +57,7 @@ export const UserManagementModule: React.FC = () => {
       'البريد الإلكتروني': u.email,
       'الدور والصلاحية': ROLE_DEFINITIONS[u.role]?.titleAr || u.role,
       'الحالة': u.status === 'active' ? 'نشط' : 'موقوف',
-      'كلمة المرور': u.password || '******',
+      'كلمة المرور': canPermanentlyDelete ? (u.password || '******') : '******',
     }));
     exportToExcel(data, `قائمة_المستخدمين_والصلاحيات_${suffix}`, 'المستخدمين');
   };
@@ -262,19 +273,25 @@ export const UserManagementModule: React.FC = () => {
     setNewDirectPassword('');
   };
 
-  const handleDeleteUser = (id: string) => {
-    if (!canPermanentlyDelete) return;
-    updateDatabaseState(
-      (draft) => {
-        const idx = draft.users.findIndex((u) => u.id === id);
-        if (idx !== -1) {
-          draft.users.splice(idx, 1);
-        }
-      },
-      { module: 'users', actionType: 'delete', actionAr: 'حذف حساب مستخدم نهائياً' }
-    );
+  const handleSoftDeleteUser = (id: string) => {
+    const res = softDeleteMember('users', id);
+    setMsg(res.message);
+    setTimeout(() => setMsg(null), 5000);
     setDeletingUserId(null);
   };
+
+  const handlePermanentDeleteUser = (id: string) => {
+    const res = permanentlyDeleteMember('users', id);
+    setMsg(res.message);
+    setTimeout(() => setMsg(null), 5000);
+    setDeletingUserId(null);
+  };
+
+  const deletingUserObj = deletingUserId
+    ? (db.users || []).find((u) => u.id === deletingUserId) ||
+      softDeletedMembers.users.find((u) => u.id === deletingUserId) ||
+      null
+    : null;
 
   return (
     <div className="space-y-6">
@@ -331,8 +348,73 @@ export const UserManagementModule: React.FC = () => {
             <Download className="w-4 h-4" />
             <span>تحميل Excel</span>
           </button>
+          {canPermanentlyDelete && softDeletedMembers.users.length > 0 && (
+            <button
+              onClick={() => setShowTrash(!showTrash)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border ${
+                showTrash
+                  ? 'bg-rose-600 text-white border-rose-700'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+              }`}
+              title="عرض الحسابات المحذوفة مؤقتاً لاسترجاعها أو حذفها نهائياً"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>سلة المحذوفات ({softDeletedMembers.users.length})</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {canPermanentlyDelete && showTrash && softDeletedMembers.users.length > 0 && (
+        <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-900 font-black text-xs">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <span>سلة المحذوفات المؤقتة لحسابات المستخدمين ({softDeletedMembers.users.length}) — تحكم الأدمن</span>
+            </div>
+            <button
+              onClick={() => setShowTrash(false)}
+              className="text-xs font-bold text-rose-700 hover:text-rose-900"
+            >
+              إغلاق
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {softDeletedMembers.users.map((usr) => (
+              <div key={usr.id} className="bg-white border border-rose-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-xs text-slate-900 truncate">{usr.nameAr || usr.name}</div>
+                  <div className="text-[10px] text-slate-500 font-mono truncate">{usr.email}</div>
+                  <div className="text-[10px] text-rose-600 font-bold mt-0.5 truncate">
+                    حُذف بواسطة: {usr.deletedBy || 'مستخدم'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      const res = restoreSoftDeletedMember('users', usr.id);
+                      setMsg(res.message);
+                      setTimeout(() => setMsg(null), 5000);
+                    }}
+                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[10px] font-black flex items-center gap-1"
+                    title="استرجاع الحساب وإعادة تفعيله"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>استرجاع</span>
+                  </button>
+                  <button
+                    onClick={() => handlePermanentDeleteUser(usr.id)}
+                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black"
+                    title="حذف نهائي لا يمكن التراجع عنه"
+                  >
+                    حذف نهائي
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Staff Users List with Filter Bar & Upload/Download */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -396,47 +478,53 @@ export const UserManagementModule: React.FC = () => {
                     {ROLE_DEFINITIONS[u.role]?.titleAr || u.role}
                   </span>
                   <span className="text-[10px] text-slate-500 font-mono bg-slate-200/70 px-1.5 py-0.5 rounded">
-                    🔑 {u.password || '******'}
+                    🔑 {canPermanentlyDelete ? (u.password || '******') : '••••••'}
                   </span>
                 </div>
               </div>
 
               <div className="flex items-center gap-1">
-                <button
-                  onClick={() => {
-                    setChangePasswordUserId(u.id);
-                    setNewDirectPassword(u.password || '123456');
-                  }}
-                  className="p-1.5 text-slate-500 hover:text-purple-700 hover:bg-purple-100 rounded-lg"
-                  title="تغيير كلمة المرور لهذا الحساب"
-                >
-                  <Key className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  onClick={() => {
-                    setEditingUserId(u.id);
-                    setNameAr(u.nameAr || u.name);
-                    setEmail(u.email);
-                    setPassword(u.password || '123456');
-                    setRole(u.role);
-                    setIsAddUserOpen(true);
-                  }}
-                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
-                  title="تعديل البيانات"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-
-                {canPermanentlyDelete && (
+                {(canPermanentlyDelete || u.role !== 'super_admin') && (
                   <button
-                    onClick={() => setDeletingUserId(u.id)}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                    title="حذف الحساب نهائياً (للمدير الأقصى فقط)"
+                    onClick={() => {
+                      setChangePasswordUserId(u.id);
+                      setNewDirectPassword(u.password || '123456');
+                    }}
+                    className="p-1.5 text-slate-500 hover:text-purple-700 hover:bg-purple-100 rounded-lg"
+                    title="تغيير كلمة المرور لهذا الحساب"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Key className="w-3.5 h-3.5" />
                   </button>
                 )}
+
+                {(canPermanentlyDelete || u.role !== 'super_admin') && (
+                  <button
+                    onClick={() => {
+                      setEditingUserId(u.id);
+                      setNameAr(u.nameAr || u.name);
+                      setEmail(u.email);
+                      setPassword(u.password || '123456');
+                      setRole(u.role);
+                      setIsAddUserOpen(true);
+                    }}
+                    className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
+                    title="تعديل البيانات"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {u.id !== currentUser?.id &&
+                  u.email?.toLowerCase() !== 'admin@zakirly.edu' &&
+                  (canPermanentlyDelete || u.role !== 'super_admin') && (
+                    <button
+                      onClick={() => setDeletingUserId(u.id)}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                      title={canPermanentlyDelete ? 'حذف المستخدم (مؤقت أو نهائي)' : 'حذف مؤقت (نقل إلى سلة المحذوفات)'}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
               </div>
             </div>
           ))}
@@ -560,11 +648,13 @@ export const UserManagementModule: React.FC = () => {
                   onChange={(e) => setRole(e.target.value as UserRole)}
                   className="w-full border border-slate-200 p-2.5 rounded-xl font-bold text-purple-900"
                 >
-                  {roles.map((r) => (
-                    <option key={r} value={r}>
-                      {ROLE_DEFINITIONS[r].titleAr}
-                    </option>
-                  ))}
+                  {roles
+                    .filter((r) => canPermanentlyDelete || r !== 'super_admin')
+                    .map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_DEFINITIONS[r].titleAr}
+                      </option>
+                    ))}
                 </select>
               </div>
             </div>
@@ -621,14 +711,46 @@ export const UserManagementModule: React.FC = () => {
       )}
 
       {/* Delete User Modal */}
-      {deletingUserId && canPermanentlyDelete && (
+      {deletingUserId && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
-            <h3 className="text-base font-black text-slate-900 mb-2 font-serif">تأكيد حذف المستخدم</h3>
-            <p className="text-xs text-slate-600 mb-6">هل أنت متأكد من حذف هذا الحساب نهائياً؟</p>
-            <div className="flex items-center justify-end gap-3">
-              <button onClick={() => setDeletingUserId(null)} className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl">إلغاء</button>
-              <button onClick={() => handleDeleteUser(deletingUserId)} className="px-4 py-2 text-xs font-black bg-rose-600 text-white rounded-xl">حذف نهائي</button>
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="w-11 h-11 bg-rose-100 text-rose-600 rounded-xl flex items-center justify-center">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-slate-900 mb-1.5 font-serif">
+                {canPermanentlyDelete ? 'خيارات حذف الحساب' : 'تأكيد الحذف المؤقت للحساب'}
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {canPermanentlyDelete ? (
+                  <>
+                    اختر طريقة حذف حساب <strong className="text-slate-900">{deletingUserObj?.nameAr || deletingUserObj?.name || ''}</strong>: حذف مؤقت (إيقاف ونقل إلى سلة المحذوفات) أو حذف نهائي من النظام.
+                  </>
+                ) : (
+                  <>
+                    سيتم حذف حساب <strong className="text-slate-900">{deletingUserObj?.nameAr || deletingUserObj?.name || ''}</strong> حذفاً مؤقتاً وإخفاؤه من القائمة ومنع دخوله مؤقتاً، بينما يظل الاسترجاع أو الحذف النهائي متاحاً للأدمن فقط.
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button onClick={() => setDeletingUserId(null)} className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl">
+                إلغاء
+              </button>
+              <button
+                onClick={() => handleSoftDeleteUser(deletingUserId)}
+                className="px-4 py-2 text-xs font-black bg-amber-600 hover:bg-amber-700 text-white rounded-xl shadow-sm"
+              >
+                {canPermanentlyDelete ? 'حذف مؤقت (سلة المحذوفات)' : 'تأكيد الحذف المؤقت'}
+              </button>
+              {canPermanentlyDelete && (
+                <button
+                  onClick={() => handlePermanentDeleteUser(deletingUserId)}
+                  className="px-4 py-2 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-md"
+                >
+                  حذف نهائي
+                </button>
+              )}
             </div>
           </div>
         </div>

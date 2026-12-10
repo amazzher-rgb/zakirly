@@ -21,13 +21,30 @@ import {
   AlertCircle,
   FileSpreadsheet,
   Filter,
+  RotateCcw,
 } from 'lucide-react';
 import { exportToExcel } from '../utils/excelExporter';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 
 export const ParentsModule: React.FC = () => {
-  const { db, lang, searchQuery, setSearchQuery, currencySymbol, updateDatabaseState, activeTenantId, role, canPermanentlyDelete } = useApp();
+  const {
+    db,
+    lang,
+    searchQuery,
+    setSearchQuery,
+    currencySymbol,
+    updateDatabaseState,
+    activeTenantId,
+    role,
+    canPermanentlyDelete,
+    softDeletedMembers,
+    softDeleteMember,
+    restoreSoftDeletedMember,
+    permanentlyDeleteMember,
+  } = useApp();
   const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   // View state: 'table' (شيت أولياء الأمور) or 'cards'
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
@@ -167,19 +184,25 @@ export const ParentsModule: React.FC = () => {
     setIsModalOpen(false);
   };
 
-  const handleDelete = (id: string) => {
-    if (!canPermanentlyDelete) {
-      setDeletingParentId(null);
-      return;
-    }
-    updateDatabaseState((draft) => {
-      const idx = draft.parents.findIndex((p) => p.id === id);
-      if (idx !== -1) {
-        draft.parents.splice(idx, 1);
-      }
-    });
+  const handleSoftDeleteParent = (id: string) => {
+    const res = softDeleteMember('parents', id);
+    setFeedbackMsg(res.message);
+    setTimeout(() => setFeedbackMsg(null), 5000);
     setDeletingParentId(null);
   };
+
+  const handlePermanentDeleteParent = (id: string) => {
+    const res = permanentlyDeleteMember('parents', id);
+    setFeedbackMsg(res.message);
+    setTimeout(() => setFeedbackMsg(null), 5000);
+    setDeletingParentId(null);
+  };
+
+  const deletingParentObj = deletingParentId
+    ? (db?.parents || []).find((p) => p.id === deletingParentId) ||
+      softDeletedMembers.parents.find((p) => p.id === deletingParentId) ||
+      null
+    : null;
 
   const handleExportExcel = () => {
     const exportData = filteredParents.map((p) => {
@@ -292,6 +315,21 @@ export const ParentsModule: React.FC = () => {
             <span>تصدير Excel</span>
           </button>
 
+          {canPermanentlyDelete && softDeletedMembers.parents.length > 0 && (
+            <button
+              onClick={() => setShowTrash(!showTrash)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 ${
+                showTrash
+                  ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+              }`}
+              title="عرض أولياء الأمور المحذوفين مؤقتاً"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>سلة المحذوفات ({softDeletedMembers.parents.length})</span>
+            </button>
+          )}
+
           {/* Add parent button */}
           <button
             onClick={handleOpenAdd}
@@ -302,6 +340,67 @@ export const ParentsModule: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {feedbackMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-2xl flex items-center justify-between text-xs font-bold">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{feedbackMsg}</span>
+          </div>
+          <button onClick={() => setFeedbackMsg(null)} className="text-emerald-700 font-black">✕</button>
+        </div>
+      )}
+
+      {canPermanentlyDelete && showTrash && softDeletedMembers.parents.length > 0 && (
+        <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-900 font-black text-xs">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <span>سلة المحذوفات المؤقتة لأولياء الأمور ({softDeletedMembers.parents.length}) — تحكم الأدمن</span>
+            </div>
+            <button
+              onClick={() => setShowTrash(false)}
+              className="text-xs font-bold text-rose-700 hover:text-rose-900"
+            >
+              إغلاق
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {softDeletedMembers.parents.map((pr) => (
+              <div key={pr.id} className="bg-white border border-rose-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-xs text-slate-900 truncate">{pr.nameAr}</div>
+                  <div className="text-[10px] text-slate-500 font-mono truncate">{pr.code} • {pr.phone}</div>
+                  <div className="text-[10px] text-rose-600 font-bold mt-0.5 truncate">
+                    حُذف بواسطة: {pr.deletedBy || 'مستخدم'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      const res = restoreSoftDeletedMember('parents', pr.id);
+                      setFeedbackMsg(res.message);
+                      setTimeout(() => setFeedbackMsg(null), 5000);
+                    }}
+                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[10px] font-black flex items-center gap-1"
+                    title="استرجاع ولي الأمر للقائمة النشطة"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>استرجاع</span>
+                  </button>
+                  <button
+                    onClick={() => handlePermanentDeleteParent(pr.id)}
+                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black"
+                    title="حذف نهائي لا يمكن التراجع عنه"
+                  >
+                    حذف نهائي
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Quick KPI Stat Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -590,15 +689,13 @@ export const ParentsModule: React.FC = () => {
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-                          {canPermanentlyDelete && (
-                            <button
-                              onClick={() => setDeletingParentId(parent.id)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                              title="حذف نهائي (مدير النظام الأقصى)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            onClick={() => setDeletingParentId(parent.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            title={canPermanentlyDelete ? 'حذف ولي الأمر (مؤقت أو نهائي)' : 'حذف مؤقت (نقل إلى سلة المحذوفات)'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -672,15 +769,13 @@ export const ParentsModule: React.FC = () => {
                       >
                         <Edit2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
                       </button>
-                      {canPermanentlyDelete && (
-                        <button
-                          onClick={() => setDeletingParentId(parent.id)}
-                          className="p-1 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                          title="حذف نهائي (مدير النظام الأقصى)"
-                        >
-                          <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-                        </button>
-                      )}
+                      <button
+                        onClick={() => setDeletingParentId(parent.id)}
+                        className="p-1 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                        title={canPermanentlyDelete ? 'حذف ولي الأمر (مؤقت أو نهائي)' : 'حذف مؤقت (نقل إلى سلة المحذوفات)'}
+                      >
+                        <Trash2 className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
+                      </button>
                     </div>
                   </div>
 
@@ -865,12 +960,22 @@ export const ParentsModule: React.FC = () => {
               <Trash2 className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="text-base font-black text-slate-900 font-serif">تأكيد حذف ولي الأمر</h3>
-              <p className="text-xs text-slate-600 mt-1">
-                هل أنت متأكد من رغبتك في حذف هذا الحساب من شيت أولياء الأمور؟ سيتم إزالة السجل نهائياً.
+              <h3 className="text-base font-black text-slate-900 font-serif">
+                {canPermanentlyDelete ? 'خيارات حذف ولي الأمر' : 'تأكيد الحذف المؤقت لولي الأمر'}
+              </h3>
+              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                {canPermanentlyDelete ? (
+                  <>
+                    اختر طريقة حذف ولي الأمر <strong className="text-slate-900">{deletingParentObj?.nameAr || ''}</strong>: حذف مؤقت (نقل إلى سلة المحذوفات) أو حذف نهائي من النظام.
+                  </>
+                ) : (
+                  <>
+                    سيتم حذف حساب ولي الأمر <strong className="text-slate-900">{deletingParentObj?.nameAr || ''}</strong> حذفاً مؤقتاً وإخفاؤه من القائمة النشطة، ويظل الاسترجاع أو الحذف النهائي متاحاً للأدمن فقط.
+                  </>
+                )}
               </p>
             </div>
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setDeletingParentId(null)}
                 className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
@@ -878,11 +983,19 @@ export const ParentsModule: React.FC = () => {
                 إلغاء
               </button>
               <button
-                onClick={() => handleDelete(deletingParentId)}
-                className="px-4 py-2 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-colors shadow-sm"
+                onClick={() => handleSoftDeleteParent(deletingParentId)}
+                className="px-4 py-2 text-xs font-black bg-amber-600 hover:bg-amber-700 text-white rounded-xl transition-colors shadow-sm"
               >
-                تأكيد الحذف
+                {canPermanentlyDelete ? 'حذف مؤقت (سلة المحذوفات)' : 'تأكيد الحذف المؤقت'}
               </button>
+              {canPermanentlyDelete && (
+                <button
+                  onClick={() => handlePermanentDeleteParent(deletingParentId)}
+                  className="px-4 py-2 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-colors shadow-sm"
+                >
+                  حذف نهائي
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -7,6 +7,9 @@ import {
   RoleInfo,
   Tenant,
   User,
+  Student,
+  Teacher,
+  Parent,
   PaymentInvoice,
   ScheduledSession,
   AuditLog,
@@ -231,6 +234,24 @@ interface AppContextType {
 
   // Security, Sleep Protection, Super-Admin Delete Guard & Audit Restore
   canPermanentlyDelete: boolean;
+  softDeletedMembers: {
+    students: Student[];
+    teachers: Teacher[];
+    parents: Parent[];
+    users: User[];
+  };
+  softDeleteMember: (
+    collection: 'students' | 'teachers' | 'parents' | 'users',
+    id: string
+  ) => { success: boolean; message: string };
+  restoreSoftDeletedMember: (
+    collection: 'students' | 'teachers' | 'parents' | 'users',
+    id: string
+  ) => { success: boolean; message: string };
+  permanentlyDeleteMember: (
+    collection: 'students' | 'teachers' | 'parents' | 'users',
+    id: string
+  ) => { success: boolean; message: string };
   isSessionLocked: boolean;
   sessionLockReason: string;
   unlockSession: (password: string) => Promise<{ success: boolean; error?: string }>;
@@ -561,28 +582,42 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const trimmedEmail = (email || '').trim().toLowerCase();
     const trimmedPassword = (password || '').trim();
 
-    // Check matching user in db.users
-    let matchingUser = db.users.find(
+    const activeUsers = (db.users || []).filter((u) => u && !u.isDeleted);
+    const deletedMatchingUser = (db.users || []).find(
+      (u) =>
+        u &&
+        u.isDeleted &&
+        (u.email.toLowerCase() === trimmedEmail ||
+          (u.nameAr && u.nameAr.toLowerCase() === trimmedEmail) ||
+          (u.name && u.name.toLowerCase() === trimmedEmail))
+    );
+
+    // Check matching active user in db.users
+    let matchingUser = activeUsers.find(
       (u) =>
         u.email.toLowerCase() === trimmedEmail ||
         (u.nameAr && u.nameAr.toLowerCase() === trimmedEmail) ||
         (u.name && u.name.toLowerCase() === trimmedEmail)
     );
 
+    if (!matchingUser && deletedMatchingUser) {
+      return false;
+    }
+
     // If matching user not found by exact string, try matching by known roles and email aliases
     if (!matchingUser) {
       if (trimmedEmail === 'admin@zakirly.edu' || trimmedEmail === 'superadmin@zakirly.academy') {
-        matchingUser = db.users.find((u) => u.role === 'super_admin');
+        matchingUser = activeUsers.find((u) => u.role === 'super_admin');
       } else if (trimmedEmail === 'courses_director@zakirly.edu' || trimmedEmail === 'admin@zakirly.academy') {
-        matchingUser = db.users.find((u) => u.role === 'director_courses');
+        matchingUser = activeUsers.find((u) => u.role === 'director_courses');
       } else if (trimmedEmail === 'curriculum_director@zakirly.edu' || trimmedEmail === 'academic@zakirly.academy') {
-        matchingUser = db.users.find((u) => u.role === 'director_curriculum');
+        matchingUser = activeUsers.find((u) => u.role === 'director_curriculum');
       } else if (trimmedEmail === 'courses_supervisor@zakirly.edu') {
-        matchingUser = db.users.find((u) => u.role === 'supervisor_courses');
+        matchingUser = activeUsers.find((u) => u.role === 'supervisor_courses');
       } else if (trimmedEmail === 'curriculum_supervisor@zakirly.edu') {
-        matchingUser = db.users.find((u) => u.role === 'supervisor_curriculum');
+        matchingUser = activeUsers.find((u) => u.role === 'supervisor_curriculum');
       } else if (trimmedEmail === 'supervisor@zakirly.edu' || trimmedEmail === 'supervisor@zakirly.academy') {
-        matchingUser = db.users.find((u) => u.role === 'supervisor');
+        matchingUser = activeUsers.find((u) => u.role === 'supervisor');
       }
     }
 
@@ -775,9 +810,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Compute local fallback KPIs if backend is offline
   const computeLocalKPIs = (state: DatabaseState): SystemKPIs => {
-    const totalStudents = state.students.length;
-    const activeStudents = state.students.filter((s) => s.status === 'active').length;
-    const inactiveStudents = state.students.filter((s) => s.status === 'inactive').length;
+    const activeStudentsList = (state.students || []).filter((s) => s && !s.isDeleted);
+    const totalStudents = activeStudentsList.length;
+    const activeStudents = activeStudentsList.filter((s) => s.status === 'active').length;
+    const inactiveStudents = activeStudentsList.filter((s) => s.status === 'inactive').length;
     const todayStr = new Date().toISOString().split('T')[0];
     const todaySessionsCount = state.sessions.filter((s) => s.date === todayStr).length;
     const monthlyRevenue = state.invoices
@@ -1204,6 +1240,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         if (targetLog.actionType === 'delete' && targetLog.beforeSnapshot) {
           const snap = JSON.parse(JSON.stringify(targetLog.beforeSnapshot));
+          delete snap.isDeleted;
+          delete snap.deletedAt;
+          delete snap.deletedBy;
+          delete snap.deletedByRole;
+          snap.restoredAt = nowIso;
           snap.updatedAt = nowIso;
           const tKey = makeTombstoneKey(colKey, snap.id);
           delete draft.deletedIds[tKey];
@@ -1909,6 +1950,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const createdPayrolls: any[] = [];
 
       (draft.teachers || []).forEach((teacher: any) => {
+        if (!teacher || teacher.isDeleted) return;
         const count = getTeacherCycleSessions(teacher.id, cycle, draft.attendance || [], draft.sessions || [], teacher);
         const rate = Number(teacher.perSessionRate || teacher.hourlyRate || 200);
         const gross = count * rate;
@@ -1952,6 +1994,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       // Deduct sessions completed up to 25th from students
       (draft.students || []).forEach((st: any) => {
+        if (!st || st.isDeleted) return;
         const studentCompletedInCycle = (draft.sessions || []).filter((s: any) => {
           if (s.studentId !== st.id || s.status !== 'completed') return false;
           const cleanDate = (s.date || '').split('T')[0];
@@ -2545,20 +2588,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return { success: true };
   };
 
-  const createTenantProxy = <T extends { tenantId?: string }>(
+  const matchesTenantBranch = (item: { tenantId?: string }, tenantId: string): boolean => {
+    if (tenantId === 'tenant-zakirly-courses') {
+      return item.tenantId === 'tenant-zakirly-courses';
+    }
+    return (
+      item.tenantId === 'tenant-zakirly-curriculum' ||
+      item.tenantId === 'tenant-zakirly-main' ||
+      !item.tenantId
+    );
+  };
+
+  const createTenantProxy = <T extends { tenantId?: string; isDeleted?: boolean }>(
     rawArray: T[],
     tenantId: string
   ): T[] => {
     const filtered = (rawArray || []).filter((item) => {
-      if (!item) return false;
-      if (tenantId === 'tenant-zakirly-courses') {
-        return item.tenantId === 'tenant-zakirly-courses';
-      }
-      return (
-        item.tenantId === 'tenant-zakirly-curriculum' ||
-        item.tenantId === 'tenant-zakirly-main' ||
-        !item.tenantId
-      );
+      if (!item || item.isDeleted) return false;
+      return matchesTenantBranch(item, tenantId);
     });
 
     return new Proxy(filtered, {
@@ -2611,7 +2658,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return {
       ...db,
       tenants: db.tenants || [],
-      users: db.users || [],
+      users: (db.users || []).filter((u) => u && !u.isDeleted),
       students: createTenantProxy(db.students || [], activeTenantId),
       teachers: createTenantProxy(db.teachers || [], activeTenantId),
       courseSubjects: createTenantProxy(db.courseSubjects || [], activeTenantId),
@@ -2626,6 +2673,237 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       auditLogs: createTenantProxy(db.auditLogs || [], activeTenantId),
     };
   }, [db, activeTenantId]);
+
+  const softDeletedMembers = React.useMemo(() => {
+    return {
+      students: (db.students || []).filter(
+        (s) => s && Boolean(s.isDeleted) && matchesTenantBranch(s, activeTenantId)
+      ),
+      teachers: (db.teachers || []).filter(
+        (t) => t && Boolean(t.isDeleted) && matchesTenantBranch(t, activeTenantId)
+      ),
+      parents: (db.parents || []).filter(
+        (p) => p && Boolean(p.isDeleted) && matchesTenantBranch(p, activeTenantId)
+      ),
+      users: (db.users || []).filter((u) => u && Boolean(u.isDeleted)),
+    };
+  }, [db.students, db.teachers, db.parents, db.users, activeTenantId]);
+
+  const MEMBER_COLLECTION_META: Record<
+    'students' | 'teachers' | 'parents' | 'users',
+    { labelAr: string; module: string }
+  > = {
+    students: { labelAr: 'الطلاب', module: 'students' },
+    teachers: { labelAr: 'المعلمين', module: 'teachers' },
+    parents: { labelAr: 'أولياء الأمور', module: 'parents' },
+    users: { labelAr: 'المستخدمين', module: 'user_management' },
+  };
+
+  const softDeleteMember = (
+    collection: 'students' | 'teachers' | 'parents' | 'users',
+    id: string
+  ): { success: boolean; message: string } => {
+    const arr: any[] = Array.isArray((db as any)[collection]) ? (db as any)[collection] : [];
+    const target = arr.find((item) => item && item.id === id);
+    if (!target) {
+      return { success: false, message: 'لم يتم العثور على العضو المطلوب.' };
+    }
+    if (collection === 'users') {
+      if (currentUser?.id === id) {
+        return { success: false, message: 'لا يمكنك حذف حسابك الشخصي النشط حالياً.' };
+      }
+      if ((target.email || '').toLowerCase() === 'admin@zakirly.edu') {
+        return { success: false, message: 'لا يمكن حذف حساب مدير النظام الرئيسي.' };
+      }
+      const activeSuperAdmins = (db.users || []).filter(
+        (u) => u && !u.isDeleted && u.role === 'super_admin'
+      );
+      if (target.role === 'super_admin' && activeSuperAdmins.length <= 1) {
+        return { success: false, message: 'لا يمكن حذف آخر حساب لمدير النظام الأقصى.' };
+      }
+    }
+
+    const meta = MEMBER_COLLECTION_META[collection];
+    const actorName =
+      currentUser?.nameAr || currentUser?.name || ROLE_DEFINITIONS[role]?.titleAr || 'مستخدم النظام';
+    const label = getEntityDisplayLabel(target);
+
+    updateDatabaseState(
+      (draft) => {
+        const nowIso = new Date().toISOString();
+        const list: any[] = Array.isArray((draft as any)[collection]) ? (draft as any)[collection] : [];
+        const item = list.find((x) => x && x.id === id);
+        if (item) {
+          item.isDeleted = true;
+          item.deletedAt = nowIso;
+          item.deletedBy = actorName;
+          item.deletedByRole = role;
+          item.updatedAt = nowIso;
+        }
+        if (collection === 'teachers' && item) {
+          (draft.users || []).forEach((u) => {
+            if (
+              u &&
+              u.role === 'teacher' &&
+              u.id !== currentUser?.id &&
+              (u.linkedEntityId === id ||
+                (item.email && u.email && u.email.toLowerCase() === item.email.toLowerCase()))
+            ) {
+              u.isDeleted = true;
+              u.deletedAt = nowIso;
+              u.deletedBy = actorName;
+              u.deletedByRole = role;
+              u.updatedAt = nowIso;
+            }
+          });
+        }
+      },
+      {
+        module: meta.module,
+        actionType: 'delete',
+        actionAr: `حذف مؤقت (${label}) من ${meta.labelAr}`,
+      }
+    );
+
+    return {
+      success: true,
+      message: `تم حذف [${label}] مؤقتاً ونقله إلى سلة المحذوفات. يمكن للأدمن استرجاعه أو حذفه نهائياً.`,
+    };
+  };
+
+  const restoreSoftDeletedMember = (
+    collection: 'students' | 'teachers' | 'parents' | 'users',
+    id: string
+  ): { success: boolean; message: string } => {
+    if (role !== 'super_admin') {
+      return { success: false, message: 'استرجاع الأعضاء المحذوفين متاح فقط لمدير النظام الأقصى (الأدمن).' };
+    }
+    const arr: any[] = Array.isArray((db as any)[collection]) ? (db as any)[collection] : [];
+    const target = arr.find((item) => item && item.id === id);
+    if (!target) {
+      return { success: false, message: 'لم يتم العثور على السجل المطلوب للاسترجاع.' };
+    }
+    const meta = MEMBER_COLLECTION_META[collection];
+    const label = getEntityDisplayLabel(target);
+
+    updateDatabaseState(
+      (draft) => {
+        const nowIso = new Date().toISOString();
+        const list: any[] = Array.isArray((draft as any)[collection]) ? (draft as any)[collection] : [];
+        const item = list.find((x) => x && x.id === id);
+        if (item) {
+          delete item.isDeleted;
+          delete item.deletedAt;
+          delete item.deletedBy;
+          delete item.deletedByRole;
+          item.restoredAt = nowIso;
+          item.updatedAt = nowIso;
+        }
+        if (collection === 'teachers' && item) {
+          (draft.users || []).forEach((u) => {
+            if (
+              u &&
+              u.isDeleted &&
+              u.role === 'teacher' &&
+              (u.linkedEntityId === id ||
+                (item.email && u.email && u.email.toLowerCase() === item.email.toLowerCase()))
+            ) {
+              delete u.isDeleted;
+              delete u.deletedAt;
+              delete u.deletedBy;
+              delete u.deletedByRole;
+              u.restoredAt = nowIso;
+              u.updatedAt = nowIso;
+            }
+          });
+        }
+      },
+      {
+        module: meta.module,
+        actionType: 'restore',
+        actionAr: `استرجاع (${label}) إلى قائمة ${meta.labelAr}`,
+      }
+    );
+
+    return {
+      success: true,
+      message: `تم استرجاع [${label}] إلى قائمة ${meta.labelAr} النشطة بنجاح.`,
+    };
+  };
+
+  const permanentlyDeleteMember = (
+    collection: 'students' | 'teachers' | 'parents' | 'users',
+    id: string
+  ): { success: boolean; message: string } => {
+    if (role !== 'super_admin') {
+      setGlobalGuardNotice('الحذف النهائي للبيانات مسموح فقط لمدير النظام الأقصى (Super Admin).');
+      return { success: false, message: 'الحذف النهائي متاح لمدير النظام الأقصى فقط.' };
+    }
+    const arr: any[] = Array.isArray((db as any)[collection]) ? (db as any)[collection] : [];
+    const target = arr.find((item) => item && item.id === id);
+    if (!target) {
+      return { success: false, message: 'لم يتم العثور على العضو المطلوب حذفه.' };
+    }
+    if (collection === 'users') {
+      if (currentUser?.id === id) {
+        return { success: false, message: 'لا يمكنك حذف حسابك الشخصي النشط حالياً.' };
+      }
+      if ((target.email || '').toLowerCase() === 'admin@zakirly.edu') {
+        return { success: false, message: 'لا يمكن حذف حساب مدير النظام الرئيسي.' };
+      }
+    }
+
+    const meta = MEMBER_COLLECTION_META[collection];
+    const label = getEntityDisplayLabel(target);
+
+    updateDatabaseState(
+      (draft) => {
+        const list: any[] = Array.isArray((draft as any)[collection]) ? (draft as any)[collection] : [];
+        const idx = list.findIndex((x) => x && x.id === id);
+        let removedEntity: any = null;
+        if (idx !== -1) {
+          removedEntity = list[idx];
+          list.splice(idx, 1);
+        }
+        if (collection === 'students') {
+          draft.subscriptions = (draft.subscriptions || []).filter((sub) => sub.studentId !== id);
+          draft.sessions = (draft.sessions || []).filter((ses) => ses.studentId !== id);
+          draft.invoices = (draft.invoices || []).filter((inv) => inv.studentId !== id);
+          if (Array.isArray(draft.parents)) {
+            draft.parents.forEach((p) => {
+              if (Array.isArray(p.childrenIds)) {
+                p.childrenIds = p.childrenIds.filter((cid) => cid !== id);
+              }
+            });
+          }
+        }
+        if (collection === 'teachers' && removedEntity) {
+          draft.users = (draft.users || []).filter(
+            (u) =>
+              !(
+                u &&
+                u.role === 'teacher' &&
+                u.id !== currentUser?.id &&
+                (u.linkedEntityId === id ||
+                  (removedEntity.email &&
+                    u.email &&
+                    u.email.toLowerCase() === removedEntity.email.toLowerCase()))
+              )
+          );
+        }
+      },
+      {
+        module: meta.module,
+        actionType: 'delete',
+        actionAr: `حذف نهائي (${label}) من ${meta.labelAr}`,
+      }
+    );
+
+    return {
+      success: true,
+      message: `تم الحذف النهائي لـ [${label}] من النظام.`,
+    };
+  };
 
   // Mandatory Session Confirmation Alert Queue (checks every 30 seconds in Egypt time)
   const [alertClockTick, setAlertClockTick] = useState(0);
@@ -2836,6 +3114,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         resetDatabase,
         importBackup,
         canPermanentlyDelete,
+        softDeletedMembers,
+        softDeleteMember,
+        restoreSoftDeletedMember,
+        permanentlyDeleteMember,
         isSessionLocked,
         sessionLockReason,
         unlockSession,

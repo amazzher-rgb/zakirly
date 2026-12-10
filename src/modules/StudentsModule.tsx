@@ -27,6 +27,7 @@ import {
   List,
   FileSpreadsheet,
   Globe,
+  RotateCcw,
 } from 'lucide-react';
 import { exportToExcel } from '../utils/excelExporter';
 import { ExcelImportModal } from '../components/ExcelImportModal';
@@ -36,10 +37,28 @@ import { CURRENCIES, getCurrencySymbol } from '../utils/currencyUtils';
 import { STUDENT_COUNTRIES, findStudentCountry, convertEgyptTimeToCountry } from '../utils/timeUtils';
 
 export const StudentsModule: React.FC = () => {
-  const { db, lang, createStudent, updateDatabaseState, searchQuery, setSearchQuery, setActiveModule, activeTenantId, currencySymbol, activeCycle, canPermanentlyDelete } = useApp();
+  const {
+    db,
+    lang,
+    createStudent,
+    updateDatabaseState,
+    searchQuery,
+    setSearchQuery,
+    setActiveModule,
+    activeTenantId,
+    currencySymbol,
+    activeCycle,
+    canPermanentlyDelete,
+    softDeletedMembers,
+    softDeleteMember,
+    restoreSoftDeletedMember,
+    permanentlyDeleteMember,
+  } = useApp();
   const [gradeFilter, setGradeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [mobileViewMode, setMobileViewMode] = useState<'grid' | 'list'>('grid');
+  const [showTrash, setShowTrash] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   
   // Modal States
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -201,30 +220,27 @@ export const StudentsModule: React.FC = () => {
     setEditingStudent(null);
   };
 
-  const handleDeleteStudent = (id: string) => {
-    if (!canPermanentlyDelete) {
-      setDeletingStudentId(null);
-      return;
-    }
-    updateDatabaseState((draft) => {
-      const idx = draft.students.findIndex((s) => s.id === id);
-      if (idx !== -1) {
-        draft.students.splice(idx, 1);
-      }
-      draft.subscriptions = (draft.subscriptions || []).filter((sub) => sub.studentId !== id);
-      draft.sessions = (draft.sessions || []).filter((ses) => ses.studentId !== id);
-      draft.invoices = (draft.invoices || []).filter((inv) => inv.studentId !== id);
-      if (Array.isArray(draft.parents)) {
-        draft.parents.forEach((p) => {
-          if (Array.isArray(p.childrenIds)) {
-            p.childrenIds = p.childrenIds.filter((cid) => cid !== id);
-          }
-        });
-      }
-    });
+  const handleSoftDeleteStudent = (id: string) => {
+    const res = softDeleteMember('students', id);
+    setFeedbackMsg(res.message);
+    setTimeout(() => setFeedbackMsg(null), 5000);
     setDeletingStudentId(null);
     if (selectedStudent?.id === id) setSelectedStudent(null);
   };
+
+  const handlePermanentDeleteStudent = (id: string) => {
+    const res = permanentlyDeleteMember('students', id);
+    setFeedbackMsg(res.message);
+    setTimeout(() => setFeedbackMsg(null), 5000);
+    setDeletingStudentId(null);
+    if (selectedStudent?.id === id) setSelectedStudent(null);
+  };
+
+  const deletingStudentObj = deletingStudentId
+    ? db.students.find((s) => s.id === deletingStudentId) ||
+      softDeletedMembers.students.find((s) => s.id === deletingStudentId) ||
+      null
+    : null;
 
   const handleExport = (targetList: Student[] = filteredStudents, suffix = '') => {
     const exportData = targetList.map((s) => ({
@@ -280,6 +296,20 @@ export const StudentsModule: React.FC = () => {
             <Download className="w-4 h-4 text-emerald-600" />
             <span>{lang === 'ar' ? 'تصدير Excel' : 'Export Excel'}</span>
           </button>
+          {canPermanentlyDelete && softDeletedMembers.students.length > 0 && (
+            <button
+              onClick={() => setShowTrash(!showTrash)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 ${
+                showTrash
+                  ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+              }`}
+              title="عرض الطلاب المحذوفين مؤقتاً لاسترجاعهم أو حذفهم نهائياً"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>سلة المحذوفات ({softDeletedMembers.students.length})</span>
+            </button>
+          )}
           <button
             onClick={handleOpenAdd}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
@@ -289,6 +319,67 @@ export const StudentsModule: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {feedbackMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-2xl flex items-center justify-between text-xs font-bold">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{feedbackMsg}</span>
+          </div>
+          <button onClick={() => setFeedbackMsg(null)} className="text-emerald-700 font-black">✕</button>
+        </div>
+      )}
+
+      {canPermanentlyDelete && showTrash && softDeletedMembers.students.length > 0 && (
+        <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-900 font-black text-xs">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <span>سلة المحذوفات المؤقتة للطلاب ({softDeletedMembers.students.length}) — تحكم الأدمن</span>
+            </div>
+            <button
+              onClick={() => setShowTrash(false)}
+              className="text-xs font-bold text-rose-700 hover:text-rose-900"
+            >
+              إغلاق
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {softDeletedMembers.students.map((st) => (
+              <div key={st.id} className="bg-white border border-rose-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-xs text-slate-900 truncate">{st.nameAr}</div>
+                  <div className="text-[10px] text-slate-500 font-mono truncate">{st.code} • {st.grade}</div>
+                  <div className="text-[10px] text-rose-600 font-bold mt-0.5 truncate">
+                    حُذف بواسطة: {st.deletedBy || 'مستخدم'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      const res = restoreSoftDeletedMember('students', st.id);
+                      setFeedbackMsg(res.message);
+                      setTimeout(() => setFeedbackMsg(null), 5000);
+                    }}
+                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[10px] font-black flex items-center gap-1"
+                    title="استرجاع الطالب للقائمة النشطة"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>استرجاع</span>
+                  </button>
+                  <button
+                    onClick={() => handlePermanentDeleteStudent(st.id)}
+                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black"
+                    title="حذف نهائي لا يمكن التراجع عنه"
+                  >
+                    حذف نهائي
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Filters Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
@@ -630,15 +721,13 @@ export const StudentsModule: React.FC = () => {
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
 
-                    {canPermanentlyDelete && (
-                      <button
-                        onClick={() => setDeletingStudentId(student.id)}
-                        className="p-2 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 rounded-xl transition-all"
-                        title="حذف نهائي (مدير النظام الأقصى فقط)"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      onClick={() => setDeletingStudentId(student.id)}
+                      className="p-2 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 rounded-xl transition-all"
+                      title={canPermanentlyDelete ? 'حذف الطالب (مؤقت أو نهائي)' : 'حذف مؤقت (نقل إلى سلة المحذوفات)'}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               );
@@ -810,15 +899,13 @@ export const StudentsModule: React.FC = () => {
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-                          {canPermanentlyDelete && (
-                            <button
-                              onClick={() => setDeletingStudentId(student.id)}
-                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                              title="حذف الطالب نهائياً (مدير النظام الأقصى)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            onClick={() => setDeletingStudentId(student.id)}
+                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            title={canPermanentlyDelete ? 'حذف الطالب (مؤقت أو نهائي)' : 'حذف مؤقت (نقل إلى سلة المحذوفات)'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1222,14 +1309,27 @@ export const StudentsModule: React.FC = () => {
       {/* Delete Confirmation Modal */}
       {deletingStudentId && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
-            <h3 className="text-base font-black text-slate-900 mb-2 font-serif">
-              تأكيد حذف الطالب
-            </h3>
-            <p className="text-xs text-slate-600 mb-6">
-              هل أنت متأكد من حذف الطالب وسجل حصصه؟ لن تتمكن من التراجع عن هذه العملية.
-            </p>
-            <div className="flex items-center justify-end gap-3">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="w-11 h-11 bg-rose-100 text-rose-600 rounded-xl flex items-center justify-center">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-slate-900 mb-1.5 font-serif">
+                {canPermanentlyDelete ? 'خيارات حذف الطالب' : 'تأكيد الحذف المؤقت للطالب'}
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {canPermanentlyDelete ? (
+                  <>
+                    اختر طريقة حذف الطالب <strong className="text-slate-900">{deletingStudentObj?.nameAr || ''}</strong>: يمكنك نقله إلى سلة المحذوفات المؤقتة (مع إمكانية الاسترجاع لاحقاً) أو حذفه نهائياً مع جميع اشتراكاته وحصصه وفواتيره.
+                  </>
+                ) : (
+                  <>
+                    سيتم حذف الطالب <strong className="text-slate-900">{deletingStudentObj?.nameAr || ''}</strong> حذفاً مؤقتاً وإخفاؤه من القوائم النشطة، مع إمكانية استرجاعه أو حذفه نهائياً من قبل الأدمن فقط.
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setDeletingStudentId(null)}
                 className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
@@ -1237,11 +1337,19 @@ export const StudentsModule: React.FC = () => {
                 إلغاء
               </button>
               <button
-                onClick={() => handleDeleteStudent(deletingStudentId)}
-                className="px-4 py-2 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-md"
+                onClick={() => handleSoftDeleteStudent(deletingStudentId)}
+                className="px-4 py-2 text-xs font-black bg-amber-600 hover:bg-amber-700 text-white rounded-xl shadow-sm"
               >
-                نعم، تأكيد الحذف
+                {canPermanentlyDelete ? 'حذف مؤقت (سلة المحذوفات)' : 'تأكيد الحذف المؤقت'}
               </button>
+              {canPermanentlyDelete && (
+                <button
+                  onClick={() => handlePermanentDeleteStudent(deletingStudentId)}
+                  className="px-4 py-2 text-xs font-black bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-md"
+                >
+                  حذف نهائي
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -29,6 +29,7 @@ const MODULE_LABELS: Record<string, string> = {
   payroll: 'مسير الرواتب',
   trial_lessons: 'الحصص التجريبية',
   user_management: 'المستخدمين',
+  users: 'المستخدمين',
 };
 
 const ACTION_BADGES: Record<string, { label: string; cls: string }> = {

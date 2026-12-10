@@ -256,7 +256,15 @@ export const Sidebar: React.FC = () => {
       titleAr: 'إدارة المستخدمين والصلاحيات',
       titleEn: 'Roles & Permissions',
       icon: ShieldCheck,
-      allowedRoles: ['super_admin'],
+      allowedRoles: [
+        'super_admin',
+        'director_courses',
+        'director_curriculum',
+        'supervisor',
+        'supervisor_courses',
+        'supervisor_curriculum',
+        'accountant',
+      ],
     },
     {
       id: 'audit_logs',
