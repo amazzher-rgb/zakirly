@@ -9,7 +9,48 @@
     <meta property="og:description" content="Comprehensive SaaS Academy ERP & Learning Management System with Realtime Synchronization, Automation Workflows, Arabic RTL, Roles & Payroll" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div
+        id="zakirly-boot-splash"
+        dir="rtl"
+        style="min-height:100vh;background:#020617;color:#f8fafc;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;text-align:center;"
+      >
+        <div style="max-width:440px;width:100%;background:#0f172a;border:1px solid #1e293b;border-radius:24px;padding:28px;box-shadow:0 25px 50px -12px rgba(0,0,0,.5);">
+          <div style="font-size:20px;font-weight:800;margin-bottom:8px;">أكاديمية ذاكرلي التعليمية</div>
+          <div id="zakirly-boot-status" style="font-size:13px;color:#94a3b8;line-height:1.7;">
+            جاري تحميل النظام وتأمين الاتصال السحابي...
+          </div>
+          <div id="zakirly-boot-action" style="display:none;margin-top:16px;">
+            <button
+              type="button"
+              onclick="window.location.reload()"
+              style="background:#2563eb;color:#fff;border:none;border-radius:12px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;"
+            >
+              إعادة تحميل الصفحة
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var timer = setTimeout(function () {
+          var splash = document.getElementById('zakirly-boot-splash');
+          if (!splash) return;
+          var status = document.getElementById('zakirly-boot-status');
+          var action = document.getElementById('zakirly-boot-action');
+          var isRawSource = !!document.querySelector('script[src*="src/main.tsx"]');
+          if (status) {
+            status.style.color = '#fca5a5';
+            status.innerHTML = isRawSource && location.hostname.indexOf('github.io') !== -1
+              ? 'تعذر تشغيل النظام لأن استضافة GitHub Pages تعرض ملفات المصدر الخام بدلاً من نسخة البناء.<br/>افتح إعدادات المستودع <b>Settings → Pages</b> واضبط <b>Source</b> على <b>GitHub Actions</b>.'
+              : 'استغرق تحميل ملفات النظام وقتاً أطول من المعتاد أو تعذر الاتصال بالخادم. يرجى إعادة التحميل.';
+          }
+          if (action) action.style.display = 'block';
+        }, 4500);
+        window.__ZAKIRLY_CLEAR_BOOT_TIMER__ = function () { clearTimeout(timer); };
+      })();
+    </script>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>

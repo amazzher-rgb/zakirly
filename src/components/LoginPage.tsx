@@ -275,7 +275,13 @@ export const LoginPage: React.FC = () => {
               </label>
               <button
                 type="button"
-                onClick={() => alert(lang === 'ar' ? 'يرجى التواصل مع الدعم الفني أو المدير الأكاديمي.' : 'Please contact administrator.')}
+                onClick={() =>
+                  setErrorMessage(
+                    lang === 'ar'
+                      ? 'لاستعادة أو تغيير كلمة المرور، يرجى التواصل مع مدير النظام الأقصى أو الدعم الفني.'
+                      : 'Please contact the Super Admin or technical support to reset your password.'
+                  )
+                }
                 className="text-blue-400 hover:text-blue-300 font-medium transition-colors"
               >
                 نسيت كلمة المرور؟
